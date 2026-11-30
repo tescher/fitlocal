@@ -1360,6 +1360,7 @@ WORKOUT_MIN_SECONDS = 300  # shorter "workouts" are accidental logs or tests
 KEY_LIFTS = 4
 KEY_LIFT_WEEKS = 52
 KEY_LIFT_MIN_SESSIONS = 3
+KEY_LIFT_BEST_OF_WEEKS = 4
 
 
 @app.template_filter("mmss")
@@ -1471,10 +1472,10 @@ def _fmt_lbs(weight):
     return f"{weight:g}"
 
 
-def _plan_signatures(plan):
+def _plan_signatures(plan, strict=False):
     """A plan's main exercises: (signature lifts in workout order, other
     exercises with 3+ sets). A workout's signature lift is its first main
-    exercise with 3+ sets, else its first main exercise."""
+    exercise with 3+ sets, else (unless strict) its first main exercise."""
     signatures, others = [], []
     for pw in PlannedWorkout.query.filter_by(plan_id=plan.id).order_by(PlannedWorkout.order_index):
         mains = (PlannedExercise.query
@@ -1482,8 +1483,9 @@ def _plan_signatures(plan):
                  .order_by(PlannedExercise.order_index, PlannedExercise.id).all())
         if not mains:
             continue
-        signature = next((pe for pe in mains if (pe.sets_prescribed or 0) >= 3), mains[0])
-        signatures.append(signature.exercise_name)
+        signature = next((pe for pe in mains if (pe.sets_prescribed or 0) >= 3), None if strict else mains[0])
+        if signature is not None:
+            signatures.append(signature.exercise_name)
         others += [pe.exercise_name for pe in mains
                    if pe is not signature and (pe.sets_prescribed or 0) >= 3]
     return signatures, others
@@ -1506,7 +1508,7 @@ def _key_lift_candidates(user_id, plan, family_sessions):
               .order_by(WorkoutPlan.created_at.desc(), WorkoutPlan.id.desc())):
         if plan is not None and p.id == plan.id:
             continue
-        sig, other = _plan_signatures(p)
+        sig, other = _plan_signatures(p, strict=True)  # a deload day's 2-set opener isn't a signature
         past_sig += sig
         past_other += other
 
@@ -1528,8 +1530,9 @@ def get_key_lifts(user_id, plan):
     across plans share one history.
 
     Values are weekly (Monday weeks) over the last KEY_LIFT_WEEKS weeks,
-    oldest first: the week's best estimated_strength() set, or for a
-    bodyweight exercise (no weight logged in the window) its best reps. With
+    oldest first: the best estimated_strength() set of that week and the
+    KEY_LIFT_BEST_OF_WEEKS - 1 before it, or for a bodyweight exercise (no
+    weight logged in the window) best reps. With
     one week there is no trend yet (change None). `switch_at` is the index of
     the week where the best set's exercise name changed (a new variation)."""
     since = _week_monday(date.today()) - timedelta(weeks=KEY_LIFT_WEEKS - 1)
@@ -1569,7 +1572,11 @@ def get_key_lifts(user_id, plan):
         if not weeks:
             continue
         mondays = sorted(weeks)
-        values = [int(round(weeks[m][0])) for m in mondays]
+        # Each week shows the best of the last KEY_LIFT_BEST_OF_WEEKS weeks, so
+        # a deload week or a lighter variation doesn't read as lost strength.
+        values = [int(round(max(weeks[w][0] for w in mondays
+                                if m - timedelta(weeks=KEY_LIFT_BEST_OF_WEEKS - 1) <= w <= m)))
+                  for m in mondays]
         best_sets = [weeks[m][1] for m in mondays]
         first, last, top = values[0], values[-1], best_sets[-1]
         change = None
