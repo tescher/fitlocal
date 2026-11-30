@@ -5,6 +5,7 @@ AI calls are mocked throughout.
 """
 import io
 import json
+import re
 import os
 import pytest
 import sqlalchemy as sa
@@ -3537,3 +3538,90 @@ class TestRestTimers:
     def test_plan_without_phases_has_no_recovery_phases(self, client, profile, active_plan):
         html = client.get("/workout/today").data.decode()
         assert 'const REST_TIMER = {"recoveryPhases": []};' in html
+
+
+# ---------------------------------------------------------------------------
+# Dark mode (2026-11-30)
+# ---------------------------------------------------------------------------
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_HEX_COLOR = re.compile(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?(?:[0-9a-fA-F]{2})?\b")
+
+
+def _read(rel_path):
+    with open(os.path.join(_HERE, rel_path), encoding="utf-8") as f:
+        return f.read()
+
+
+def _css_blocks(css):
+    """Yield (selector, body) for each top-level or @media-nested rule."""
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", css):
+        yield m.group(1).strip(), m.group(2)
+
+
+def _token_names(body):
+    return set(re.findall(r"(--[\w-]+)\s*:", body))
+
+
+class TestDarkMode:
+    """System / Light / Dark theme: CSS tokens with a dark set, a per-device
+    choice in localStorage applied before the page paints, a nav toggle and a
+    Settings control."""
+
+    def test_theme_is_applied_in_head_before_the_stylesheet(self, client, profile):
+        html = client.get("/settings").data.decode()
+        head = html[:html.index("</head>")]
+        assert "fitlocal.theme" in head
+        assert head.index("data-theme") < head.index("style.css")
+        assert '<meta name="color-scheme" content="light dark">' in head
+
+    def test_nav_has_a_theme_toggle(self, client, profile):
+        html = client.get("/").data.decode()
+        nav = html[html.index("<nav"):html.index("</nav>")]
+        assert 'id="themeToggle"' in nav
+        assert "toggleTheme()" in nav
+
+    def test_login_page_also_gets_the_theme(self, application):
+        html = application.test_client().get("/login").data.decode()
+        assert "fitlocal.theme" in html[:html.index("</head>")]
+
+    def test_settings_offers_system_light_dark(self, client, profile):
+        html = client.get("/settings").data.decode()
+        for value in ("system", "light", "dark"):
+            assert f'name="theme" value="{value}"' in html
+        assert "setTheme(this.value)" in html
+
+    def test_dark_tokens_cover_every_light_token(self):
+        css = _read("static/style.css")
+        blocks = list(_css_blocks(css))
+        light = [_token_names(b) for s, b in blocks if s == ":root"]
+        media_dark = [_token_names(b) for s, b in blocks if s == ':root:not([data-theme="light"])']
+        forced_dark = [_token_names(b) for s, b in blocks if s == ':root[data-theme="dark"]']
+        assert light and media_dark and forced_dark
+        assert "@media (prefers-color-scheme: dark)" in css
+        light_tokens = set().union(*light)
+        colors = {t for t in light_tokens if t not in ("--radius",)}
+        assert colors <= set().union(*media_dark)
+        assert colors <= set().union(*forced_dark)
+        assert set().union(*media_dark) == set().union(*forced_dark)
+
+    def test_stylesheet_colors_come_from_tokens(self):
+        css = _read("static/style.css")
+        offenders = []
+        for selector, body in _css_blocks(css):
+            if selector in (":root", ':root:not([data-theme="light"])', ':root[data-theme="dark"]'):
+                continue
+            for line in body.splitlines():
+                if _HEX_COLOR.search(line) or re.search(r"background(-color)?:\s*white\b", line):
+                    offenders.append(f"{selector}: {line.strip()}")
+        assert offenders == []
+
+    def test_templates_have_no_hard_coded_colors(self):
+        offenders = []
+        tdir = os.path.join(_HERE, "templates")
+        color_literal = re.compile(r"(?:[:(,]\s*|')#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?\b|:\s*white\b")
+        for name in sorted(os.listdir(tdir)):
+            for n, line in enumerate(_read(os.path.join("templates", name)).splitlines(), 1):
+                if color_literal.search(line):
+                    offenders.append(f"{name}:{n}: {line.strip()[:100]}")
+        assert offenders == []
