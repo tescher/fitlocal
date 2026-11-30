@@ -1061,13 +1061,17 @@ def get_recent_performance(user_id, exercise_name, limit=3):
 
 def exercise_family(name):
     """Key that links renamed variants of one exercise across plans: lower case,
-    without parentheticals ("(Stop at Upper Arms Parallel)"), "with pause",
-    punctuation, and with DB -> dumbbell and triceps -> tricep."""
+    without parentheticals ("(Stop at Upper Arms Parallel)"), dash suffixes
+    ("— TEMPO"), "with pause" and punctuation, DB -> dumbbell, plurals made
+    singular, and words sorted so word order doesn't matter."""
     s = re.sub(r"\([^)]*\)", " ", name or "").lower()
+    s = re.split(r"\s+[—–]\s+|\s+-\s+", s)[0]   # "Press — TEMPO" -> "press"
     s = re.sub(r"\bdb\b", "dumbbell", s)
-    s = re.sub(r"\btriceps\b", "tricep", s)
     s = re.sub(r"\bwith (a )?pause\b|\bpaused\b", " ", s)
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", s).split())
+    words = re.sub(r"[^a-z0-9]+", " ", s).split()
+    # Plurals and word order: "Leg Extensions", "Bent-Over Barbell Row" / "Barbell Bent-Over Row".
+    words = [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in words]
+    return " ".join(sorted(words))
 
 
 def _logged_names(user_id):
@@ -1354,7 +1358,7 @@ WEEK_GRID_WEEKS = 12       # dashboard consistency grid
 WORKOUT_LENGTH_SESSIONS = 10
 WORKOUT_MIN_SECONDS = 300  # shorter "workouts" are accidental logs or tests
 KEY_LIFTS = 4
-KEY_LIFT_WEEKS = 26
+KEY_LIFT_WEEKS = 52
 KEY_LIFT_MIN_SESSIONS = 3
 
 
@@ -1582,7 +1586,8 @@ def get_key_lifts(user_id, plan):
         for i in range(1, len(best_sets)):
             if best_sets[i].exercise_name != best_sets[i - 1].exercise_name:
                 switch_at = i
-        offsets = [(m - since).days // 7 for m in mondays]
+        offsets = [(m - mondays[0]).days // 7 for m in mondays]
+        x_span = (_week_monday(date.today()) - mondays[0]).days // 7
         name = display or top.exercise_name
         lifts.append({
             "name": name, "base_name": re.sub(r"\s*\([^)]*\)", "", name).strip() or name,
@@ -1591,11 +1596,45 @@ def get_key_lifts(user_id, plan):
             "change": change, "improving": last >= first, "top_set": top_set,
             "workouts": family_sessions.get(family, 0),
             "start_label": mondays[0].strftime("%b"),
-            "points": _sparkline_points(values, xs=offsets, x_span=KEY_LIFT_WEEKS - 1) if len(values) > 1 else "",
-            "switch_x": (round(3 + ((offsets[switch_at - 1] + offsets[switch_at]) / 2) * 94 / (KEY_LIFT_WEEKS - 1), 1)
-                         if switch_at else None),
+            "weeks": mondays,
+            "points": _sparkline_points(values, xs=offsets, x_span=x_span) if len(values) > 1 else "",
+            "switch_x": (round(3 + ((offsets[switch_at - 1] + offsets[switch_at]) / 2) * 94 / x_span, 1)
+                         if switch_at and x_span else None),
         })
     return lifts
+
+
+def get_strength_trend(lifts):
+    """One weekly line for the dashboard: the average, across the key lifts,
+    of each lift's percent change from its own first week (a lift's last
+    value carries over weeks it wasn't done; a lift joins the average from
+    its first week). None with fewer than two weeks. Returns {values,
+    change, start_label, points, lifts: [{name, change}]}."""
+    lifts = [l for l in lifts if len(l.get("weeks") or []) > 1 and l["values"][0]]
+    if not lifts:
+        return None
+    start = min(l["weeks"][0] for l in lifts)
+    end = max(l["weeks"][-1] for l in lifts)
+    n = (end - start).days // 7 + 1
+    if n < 2:
+        return None
+    values = []
+    for i in range(n):
+        week = start + timedelta(weeks=i)
+        pcts = []
+        for l in lifts:
+            done = [v for w, v in zip(l["weeks"], l["values"]) if w <= week]
+            if done:
+                pcts.append((done[-1] / l["values"][0] - 1) * 100)
+        values.append(round(sum(pcts) / len(pcts), 1))
+    return {
+        "values": values, "change": int(round(values[-1])), "start_label": start.strftime("%b"),
+        "points": _sparkline_points(values, width=300, height=90, pad=4),
+        "zero_y": round(90 - 4 - (0 - min(values)) / ((max(values) - min(values)) or 1) * 82, 1),
+        "high": int(round(max(values))), "low": int(round(min(values))),
+        "lifts": [{"name": l["base_name"],
+                   "change": int(round((l["values"][-1] / l["values"][0] - 1) * 100))} for l in lifts],
+    }
 
 
 def get_week_grid(user_id, weeks=WEEK_GRID_WEEKS):
@@ -1666,6 +1705,7 @@ def index():
     )
 
     days_per_week = (active_plan.days_per_week if active_plan else None) or 3
+    key_lifts = get_key_lifts(profile.id, active_plan)
     week_grid = get_week_grid(profile.id)
     this_week_days = [{"date": d["date"], "done": d["session"] is not None, "is_today": d["is_today"]}
                       for d in week_grid[-1]["days"]]
@@ -1685,7 +1725,8 @@ def index():
         streak=get_week_streak(profile.id, days_per_week),
         workout_length=get_workout_length_stats(profile.id),
         rest_stats=get_rest_stats(profile.id),
-        key_lifts=get_key_lifts(profile.id, active_plan),
+        key_lifts=key_lifts,
+        strength_trend=get_strength_trend(key_lifts),
         week_grid=week_grid,
         this_week_days=this_week_days,
         phase_color_map=build_phase_color_map(active_plan),

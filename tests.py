@@ -3972,7 +3972,13 @@ class TestKeyLifts:
         _dash_session(application, profile, monday + timedelta(days=2), upper_body,
                       sets=[("Bench Press", 1, 120, 10, None)])
         _dash_session(application, profile, _monday(0), upper_body, sets=[("Bench Press", 1, 90, 10, None)])
-        assert self._lifts(application, profile, active_plan)[0]["values"] == [160, 120]
+        # A lighter week (deload, light variation) doesn't pull the line down:
+        # each week shows the best of the last 4 weeks.
+        assert self._lifts(application, profile, active_plan)[0]["values"] == [160, 160]
+
+    def test_four_week_best_lets_a_real_drop_show(self, application, profile, active_plan, upper_body):
+        self._weekly(application, profile, upper_body, "Bench Press", [120, 90, 90, 90, 90, 90])
+        assert self._lifts(application, profile, active_plan)[0]["values"] == [160, 160, 160, 160, 120, 120]
 
     def test_only_the_last_52_weeks(self, application, profile, active_plan, upper_body):
         self._weekly(application, profile, upper_body, "Bench Press", [80 + i for i in range(56)])
@@ -4012,6 +4018,9 @@ class TestKeyLifts:
         self._weekly(application, profile, None, "Leg Extension", [60] * 8)
         self._weekly(application, profile, None, "Dead Bug", [None] * 10)
         self._weekly(application, profile, None, "Side Plank", [None] * 10)
+        # A deload workout's first exercise has only 2 sets: not a signature lift.
+        self._old_plan(application, profile, [[("Bodyweight Squat (Slow Tempo)", 2)]])
+        self._weekly(application, profile, None, "Bodyweight Squats", [None] * 12)
         names = [l["name"] for l in self._lifts(application, profile, active_plan)]
         # Past signature lifts, most workouts first; never Dead Bug or Side Plank,
         # and no "first workout" tiles while lifts with history qualify.
@@ -4043,15 +4052,17 @@ class TestKeyLifts:
         assert [l["name"] for l in self._lifts(application, profile, None)] == ["Deadlift"]
 
     def test_strength_trend_averages_percent_change(self, application, profile, active_plan, upper_body):
-        # Bench: 100 -> 110 (+10%) over 3 weeks; Squats starts a week later: 200 -> 220 (+10%) then 240 (+20%).
-        self._weekly(application, profile, upper_body, "Bench Press", [100, 105, 110], weeks_ago_first=2)
-        self._weekly(application, profile, upper_body, "Squats", [200, 240], weeks_ago_first=1)
+        # Bench +5% then +10%; Squats has no workout in the middle week, so it carries 0% over, then +20%.
+        self._weekly(application, profile, upper_body, "Bench Press", [99, 104, 109], weeks_ago_first=2)
+        _dash_session(application, profile, _monday(3), upper_body, sets=[("Squats", 1, 300, 10, None)])
+        self._weekly(application, profile, upper_body, "Squats", [300], weeks_ago_first=2)
+        self._weekly(application, profile, upper_body, "Squats", [360], weeks_ago_first=0)
         with application.app_context():
             plan = db.session.get(WorkoutPlan, active_plan)
             trend = flask_app.get_strength_trend(flask_app.get_key_lifts(profile, plan))
-        # Week 0: bench only (0%); week 1: bench +5%, squat 0%; week 2: bench +10%, squat +20%.
-        assert trend["values"] == [0.0, 2.5, 15.0]
-        assert trend["change"] == 15 and trend["start_label"] == _monday(2).strftime("%b")
+        # Week -3: squat only (0%); then bench joins at 0%; then bench +5%, squat 0%; then +10% and +20%.
+        assert trend["values"] == pytest.approx([0.0, 0.0, 2.5, 15.0], abs=0.5)
+        assert trend["change"] == 15 and trend["start_label"] == _monday(3).strftime("%b")
         assert trend["points"]
 
     def test_no_strength_trend_without_two_weeks(self, application, profile, active_plan, upper_body):

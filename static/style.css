@@ -2162,6 +2162,75 @@ tr.hist-detail-row td {
 
 .dash-footnote { margin-top: 0.6rem; }
 
+.trend-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 220px;
+    gap: 1.25rem;
+    align-items: start;
+}
+
+.trend-chart {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.4rem;
+}
+
+.trend-chart svg {
+    width: 100%;
+    height: 120px;
+    display: block;
+}
+
+.trend-axis {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.trend-zero {
+    stroke: var(--chart-grid);
+    stroke-width: 1;
+}
+
+.trend-line {
+    stroke: var(--chart-volume);
+    stroke-width: 2.5;
+}
+
+.trend-big {
+    font-size: 1.8rem;
+    font-weight: 700;
+    color: var(--success);
+    font-variant-numeric: tabular-nums;
+}
+
+.trend-big.down { color: var(--warning); }
+
+.trend-lifts {
+    list-style: none;
+    margin: 0.4rem 0 0;
+    padding: 0;
+    display: grid;
+    gap: 0.3rem;
+    font-size: 0.85rem;
+}
+
+.trend-lifts li {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.trend-lifts .up { color: var(--success); font-weight: 600; font-variant-numeric: tabular-nums; }
+.trend-lifts .down { color: var(--warning); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 760px) {
+    .trend-body { grid-template-columns: 1fr; }
+}
+
 .dash-bottom {
     display: grid;
     grid-template-columns: 1.2fr 1fr;
