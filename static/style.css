@@ -2129,6 +2129,15 @@ tr.hist-detail-row td {
     margin: 0.2rem 0;
 }
 
+.lift-first {
+    display: flex;
+    align-items: center;
+    height: 36px;
+    margin: 0.2rem 0;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
 .lift-top {
     font-size: 0.75rem;
     color: var(--text-muted);

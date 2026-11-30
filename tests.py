@@ -3931,13 +3931,42 @@ class TestKeyLifts:
         assert pull["change"] == "+3 reps"
         assert pull["top_set"] == "best set 8 reps"
 
-    def test_most_logged_first_and_needs_two_workouts(self, application, profile, active_plan, upper_body):
-        for i in range(3):
-            _dash_session(application, profile, date.today() - timedelta(days=10 - i), upper_body,
-                          sets=[("Pull-Ups", 1, None, 8, 8)] + ([("Bench Press", 1, 100, 10, 7)] if i else []))
-        _dash_session(application, profile, date.today(), upper_body, sets=[("Squats", 1, 135, 8, 8)])
+    def _log_all(self, application, profile, upper_body, counts):
+        """Log each exercise in `counts` that many times (weighted, 10 reps)."""
+        with application.app_context():
+            pw_of = {pe.exercise_name: pe.planned_workout_id for pe in PlannedExercise.query.all()}
+        for name, n in counts.items():
+            for i in range(n):
+                _dash_session(application, profile, date.today() - timedelta(days=20 - i), pw_of[name],
+                              sets=[(name, 1, 50, 10, 7)])
+
+    def test_signature_lift_of_each_workout_first(self, application, profile, active_plan, upper_body):
+        # Signature = each workout's first main exercise with 3+ sets, in plan
+        # order, however often other exercises were logged; then the rest.
+        self._log_all(application, profile, upper_body,
+                      {"Bench Press": 2, "Pull-Ups": 9, "Squats": 2, "Burpees": 2})
         names = [l["name"] for l in self._lifts(application, profile, active_plan)]
-        assert names == ["Pull-Ups", "Bench Press"]
+        assert names == ["Bench Press", "Squats", "Burpees", "Pull-Ups"]
+
+    def test_signature_is_the_first_exercise_with_three_sets(self, application, profile, active_plan, upper_body):
+        with application.app_context():
+            PlannedExercise.query.filter_by(exercise_name="Bench Press").one().sets_prescribed = 2
+            db.session.commit()
+        self._log_all(application, profile, upper_body,
+                      {"Bench Press": 2, "Pull-Ups": 2, "Squats": 2, "Burpees": 2})
+        names = [l["name"] for l in self._lifts(application, profile, active_plan)]
+        assert names == ["Pull-Ups", "Squats", "Burpees", "Bench Press"]
+
+    def test_lifts_never_logged_are_skipped(self, application, profile, active_plan, upper_body):
+        self._log_all(application, profile, upper_body, {"Squats": 2, "Pull-Ups": 1})
+        names = [l["name"] for l in self._lifts(application, profile, active_plan)]
+        assert names == ["Squats", "Pull-Ups"]
+
+    def test_one_workout_shows_without_a_trend(self, application, profile, active_plan, upper_body):
+        self._log_all(application, profile, upper_body, {"Bench Press": 1})
+        bench = self._lifts(application, profile, active_plan)[0]
+        assert bench["values"] == [72]     # 50 lb x 10 @ RPE 7
+        assert bench["change"] is None and bench["points"] == ""
 
     def test_at_most_four_and_twelve_sessions(self, application, profile, active_plan, upper_body):
         for i in range(14):
@@ -3992,7 +4021,7 @@ class TestDashboardLayout:
             _full_week(application, profile, w)
         html = client.get("/").data.decode()
         stats = html[html.index('id="dashStats"'):]
-        assert "Week streak" in stats and "Best 2 weeks" in stats
+        assert "Week streak" in stats and "Best: 2 weeks" in stats
         assert "Avg workout" in stats and "50" in stats
         assert "Last session" in stats
         assert "Tap the clock after each set" in stats
@@ -4022,6 +4051,13 @@ class TestDashboardLayout:
             _full_week(application, profile, w)
         html = client.get("/calendar").data.decode()
         assert "Week streak: <strong>2</strong>" in html
+
+    def test_a_lift_done_once_says_so(self, client, application, profile, active_plan, upper_body):
+        _dash_session(application, profile, date.today(), upper_body, sets=[("Bench Press", 1, 50, 10, 7)])
+        html = client.get("/").data.decode()
+        tile = html[html.index('data-exercise-name="Bench Press"'):]
+        tile = tile[:tile.index("</button>")]
+        assert "First workout" in tile and "<polyline" not in tile
 
     def test_no_key_lifts_without_history(self, client, profile, active_plan):
         assert 'id="keyLifts"' not in client.get("/").data.decode()
