@@ -4021,7 +4021,7 @@ class TestDashboardLayout:
             _full_week(application, profile, w)
         html = client.get("/").data.decode()
         stats = html[html.index('id="dashStats"'):]
-        assert "Week streak" in stats and "Best 2 weeks" in stats
+        assert "Week streak" in stats and "Best: 2 weeks" in stats
         assert "Avg workout" in stats and "50" in stats
         assert "Last session" in stats
         assert "Tap the clock after each set" in stats
