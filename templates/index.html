@@ -115,21 +115,48 @@
     <div class="dash-lifts">
         {% for lift in key_lifts %}
         <button type="button" class="lift-tile" data-exercise-name="{{ lift.name }}" onclick="openExerciseHistory(this.dataset.exerciseName)" aria-label="{{ lift.name }}: {{ lift.latest }} {{ lift.unit }}{% if lift.change %}, {{ lift.change }}{% endif %}. Open history chart">
-            <span class="lift-name">{{ lift.name }}</span>
+            <span class="lift-name">{{ lift.base_name }}</span>
+            <span class="lift-sub">{% if lift.variant %}{{ lift.variant }} · {% endif %}{{ lift.workouts }} workout{{ '' if lift.workouts == 1 else 's' }}</span>
             <span class="lift-row">
                 <span class="lift-value">{{ lift.latest }} <small>{{ lift.unit }}</small></span>
                 {% if lift.change %}<span class="lift-change{{ ' down' if not lift.improving }}">{{ lift.change }}</span>{% endif %}
             </span>
             {% if lift.points %}
-            <svg class="lift-spark" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><polyline points="{{ lift.points }}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
+            <svg class="lift-spark" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">{% if lift.switch_x %}<line class="lift-switch" x1="{{ lift.switch_x }}" x2="{{ lift.switch_x }}" y1="0" y2="32" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"><title>variation changed</title></line>{% endif %}<polyline points="{{ lift.points }}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
+            <span class="lift-axis"><span>{{ lift.weeks[0].strftime('%b') }} {{ lift.weeks[0].day }}</span><span>Now</span></span>
             {% else %}
             <span class="lift-first">First workout · trend starts next time</span>
             {% endif %}
-            <span class="lift-top">{{ lift.top_set }}</span>
+            <span class="lift-top">Last: {{ lift.top_set }}</span>
         </button>
         {% endfor %}
     </div>
-    <p class="text-muted dash-small dash-footnote">Each workout's signature lift. The number is the best set's estimated strength (weight × reps, adjusted for RPE) over its last 12 workouts; bodyweight moves show best reps. Tap a lift for its full chart.</p>
+    <p class="text-muted dash-small dash-footnote">Lifts you've trained for months, matched across plans even when the name changed. The line is the best set of each 4-week stretch as estimated strength (weight × reps, adjusted for RPE), so deload weeks don't count as lost strength; bodyweight moves show best reps. A dashed line marks a change of variation. Tap a lift for its full chart.</p>
+</div>
+{% endif %}
+
+{% if strength_trend %}
+<div class="card dash-section" id="strengthTrend">
+    <div class="dash-section-head">
+        <span class="dash-label">Strength trend · key lifts</span>
+        <span class="text-muted dash-small">since {{ strength_trend.start_label }}</span>
+    </div>
+    <div class="trend-body">
+        <div class="trend-chart">
+            <span class="trend-axis"><span>{{ '%+d' % strength_trend.high }}%</span><span>{{ '%+d' % strength_trend.low }}%</span></span>
+            <svg viewBox="0 0 300 90" preserveAspectRatio="none" role="img" aria-label="Average strength change across key lifts: {{ '%+d' % strength_trend.change }}% since {{ strength_trend.start_label }}">
+                <line class="trend-zero" x1="0" x2="300" y1="{{ strength_trend.zero_y }}" y2="{{ strength_trend.zero_y }}" vector-effect="non-scaling-stroke"/>
+                <polyline class="trend-line" points="{{ strength_trend.points }}" fill="none" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+            </svg>
+        </div>
+        <div class="trend-side">
+            <div class="trend-big{{ ' down' if strength_trend.change < 0 }}">{{ '%+d' % strength_trend.change }}%</div>
+            <ul class="trend-lifts">
+                {% for l in strength_trend.lifts %}<li><span>{{ l.name }}</span><span class="{{ 'down' if l.change < 0 else 'up' }}">{{ '%+d' % l.change }}%</span></li>{% endfor %}
+            </ul>
+        </div>
+    </div>
+    <p class="text-muted dash-small dash-footnote">Average of each key lift's change from its first week, by week.</p>
 </div>
 {% endif %}
 

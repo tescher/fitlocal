@@ -1026,11 +1026,12 @@ def get_last_performance(user_id, exercise_name):
 
 def get_recent_performance(user_id, exercise_name, limit=3):
     """Get the last N sessions for a specific exercise, for history tooltips."""
+    names = _family_names(user_id, exercise_name)
     sessions = (
         WorkoutSession.query
         .filter(
             WorkoutSession.user_id == user_id,
-            WorkoutSession.logged_sets.any(LoggedSet.exercise_name == exercise_name),
+            WorkoutSession.logged_sets.any(LoggedSet.exercise_name.in_(names)),
             WorkoutSession.status == SESSION_STATUS_COMPLETED,
         )
         .order_by(WorkoutSession.date.desc(), WorkoutSession.id.desc())
@@ -1058,16 +1059,45 @@ def get_recent_performance(user_id, exercise_name, limit=3):
     return result
 
 
+def exercise_family(name):
+    """Key that links renamed variants of one exercise across plans: lower case,
+    without parentheticals ("(Stop at Upper Arms Parallel)"), dash suffixes
+    ("— TEMPO"), "with pause" and punctuation, DB -> dumbbell, plurals made
+    singular, and words sorted so word order doesn't matter."""
+    s = re.sub(r"\([^)]*\)", " ", name or "").lower()
+    s = re.split(r"\s+[—–]\s+|\s+-\s+", s)[0]   # "Press — TEMPO" -> "press"
+    s = re.sub(r"\bdb\b", "dumbbell", s)
+    s = re.sub(r"\bwith (a )?pause\b|\bpaused\b", " ", s)
+    words = re.sub(r"[^a-z0-9]+", " ", s).split()
+    # Plurals and word order: "Leg Extensions", "Bent-Over Barbell Row" / "Barbell Bent-Over Row".
+    words = [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in words]
+    return " ".join(sorted(words))
+
+
+def _logged_names(user_id):
+    return [n for (n,) in (db.session.query(LoggedSet.exercise_name)
+                           .join(WorkoutSession, LoggedSet.session_id == WorkoutSession.id)
+                           .filter(WorkoutSession.user_id == user_id).distinct().all()) if n]
+
+
+def _family_names(user_id, exercise_name):
+    """Every name this user logged in exercise_name's family (always including it)."""
+    family = exercise_family(exercise_name)
+    return sorted({exercise_name} | {n for n in _logged_names(user_id) if exercise_family(n) == family})
+
+
 def get_exercise_history(user_id, exercise_name):
-    """All completed sessions containing this exercise, oldest first, with
+    """All completed sessions containing this exercise (or a renamed variant,
+    see exercise_family()), oldest first, with
     per-session total volume (sum of weight x reps) and average RPE.
     Powers the exercise history popup chart on the workout logging page.
     """
+    names = _family_names(user_id, exercise_name)
     sessions = (
         WorkoutSession.query
         .filter(
             WorkoutSession.user_id == user_id,
-            WorkoutSession.logged_sets.any(LoggedSet.exercise_name == exercise_name),
+            WorkoutSession.logged_sets.any(LoggedSet.exercise_name.in_(names)),
             WorkoutSession.status == SESSION_STATUS_COMPLETED,
         )
         .order_by(WorkoutSession.date.asc(), WorkoutSession.id.asc())
@@ -1076,7 +1106,7 @@ def get_exercise_history(user_id, exercise_name):
 
     result = []
     for session in sessions:
-        sets = [s for s in session.logged_sets if s.exercise_name == exercise_name]
+        sets = [s for s in session.logged_sets if s.exercise_name in names]
         volume = sum(
             (1 if s.weight_lbs is None else s.weight_lbs) * (s.reps_completed or 0)
             + (1 if s.weight_b is None else s.weight_b) * (s.reps_b or 0)
@@ -1328,7 +1358,9 @@ WEEK_GRID_WEEKS = 12       # dashboard consistency grid
 WORKOUT_LENGTH_SESSIONS = 10
 WORKOUT_MIN_SECONDS = 300  # shorter "workouts" are accidental logs or tests
 KEY_LIFTS = 4
-KEY_LIFT_SESSIONS = 12
+KEY_LIFT_WEEKS = 52
+KEY_LIFT_MIN_SESSIONS = 3
+KEY_LIFT_BEST_OF_WEEKS = 4
 
 
 @app.template_filter("mmss")
@@ -1417,16 +1449,20 @@ def estimated_strength(weight, reps, rpe):
     return weight * (1 + (reps + in_reserve) / 30.0)
 
 
-def _sparkline_points(values, width=100, height=32, pad=3):
-    """SVG polyline points for a small trend line (viewBox 0 0 width height)."""
+def _sparkline_points(values, width=100, height=32, pad=3, xs=None, x_span=None):
+    """SVG polyline points for a small trend line (viewBox 0 0 width height).
+    xs places the values along a time axis of x_span steps (e.g. week
+    offsets); without it they are spaced evenly."""
     if not values:
         return ""
     lo, hi = min(values), max(values)
     span = (hi - lo) or 1
     n = len(values)
+    if xs is None:
+        xs, x_span = list(range(n)), n - 1
     points = []
     for i, v in enumerate(values):
-        x = pad + (i * (width - 2 * pad) / (n - 1) if n > 1 else (width - 2 * pad) / 2)
+        x = pad + (xs[i] * (width - 2 * pad) / x_span if x_span else (width - 2 * pad) / 2)
         y = height - pad - (v - lo) / span * (height - 2 * pad)
         points.append(f"{x:.1f},{y:.1f}")
     return " ".join(points)
@@ -1436,90 +1472,176 @@ def _fmt_lbs(weight):
     return f"{weight:g}"
 
 
-def _key_lift_candidates(plan):
-    """The plan's main exercises in key-lift order: first each workout's
-    signature lift (its first main exercise with 3+ sets, else its first main
-    exercise), in workout order; then the rest, taking each workout's next
-    exercise in turn."""
-    per_workout = []
+def _plan_signatures(plan, strict=False):
+    """A plan's main exercises: (signature lifts in workout order, other
+    exercises with 3+ sets). A workout's signature lift is its first main
+    exercise with 3+ sets, else (unless strict) its first main exercise."""
+    signatures, others = [], []
     for pw in PlannedWorkout.query.filter_by(plan_id=plan.id).order_by(PlannedWorkout.order_index):
         mains = (PlannedExercise.query
                  .filter_by(planned_workout_id=pw.id, exercise_type="main")
                  .order_by(PlannedExercise.order_index, PlannedExercise.id).all())
         if not mains:
             continue
-        signature = next((pe for pe in mains if (pe.sets_prescribed or 0) >= 3), mains[0])
-        per_workout.append([signature] + [pe for pe in mains if pe is not signature])
-    names = []
-    for rank in range(max((len(w) for w in per_workout), default=0)):
-        for workout in per_workout:
-            if rank < len(workout) and workout[rank].exercise_name not in names:
-                names.append(workout[rank].exercise_name)
-    return names
+        signature = next((pe for pe in mains if (pe.sets_prescribed or 0) >= 3), None if strict else mains[0])
+        if signature is not None:
+            signatures.append(signature.exercise_name)
+        others += [pe.exercise_name for pe in mains
+                   if pe is not signature and (pe.sets_prescribed or 0) >= 3]
+    return signatures, others
+
+
+def _key_lift_candidates(user_id, plan, family_sessions):
+    """Key lift candidates in order, as (display name or None, family):
+    1. this plan's signature lifts with KEY_LIFT_MIN_SESSIONS+ workouts in
+       their family over the window, in workout order;
+    2. earlier plans' signature lifts, then any plan's other 3+ set lifts,
+       each group by workouts in the window, most first (min as above);
+    3. only when nothing qualifies, this plan's signature and other 3+ set
+       lifts done at least once, so a new user still sees something."""
+    def count(name):
+        return family_sessions.get(exercise_family(name), 0)
+
+    current_sig, current_other = _plan_signatures(plan) if plan else ([], [])
+    past_sig, past_other = [], []
+    for p in (WorkoutPlan.query.filter(WorkoutPlan.user_id == user_id)
+              .order_by(WorkoutPlan.created_at.desc(), WorkoutPlan.id.desc())):
+        if plan is not None and p.id == plan.id:
+            continue
+        sig, other = _plan_signatures(p, strict=True)  # a deload day's 2-set opener isn't a signature
+        past_sig += sig
+        past_other += other
+
+    def ranked(names):
+        return sorted(names, key=lambda n: -count(n))  # stable: plan order breaks ties
+
+    out = [(n, exercise_family(n)) for n in current_sig if count(n) >= KEY_LIFT_MIN_SESSIONS]
+    out += [(None, exercise_family(n)) for n in ranked(past_sig) if count(n) >= KEY_LIFT_MIN_SESSIONS]
+    out += [(None, exercise_family(n)) for n in ranked(past_other + current_other)
+            if count(n) >= KEY_LIFT_MIN_SESSIONS]
+    if plan is not None and not out:
+        out = [(n, exercise_family(n)) for n in current_sig + current_other if count(n) >= 1]
+    return out
 
 
 def get_key_lifts(user_id, plan):
-    """Trends for the dashboard's key lifts: up to KEY_LIFTS of the plan's main
-    exercises in _key_lift_candidates() order (signature lifts first), skipping
-    ones never logged.
+    """Trends for the dashboard's key lifts: up to KEY_LIFTS lifts in
+    _key_lift_candidates() order, one per exercise family, so renamed variants
+    across plans share one history.
 
-    Each workout's value is its best estimated_strength() set, or for a
-    bodyweight exercise (no weight logged in the window) its best reps. Values
-    run oldest first over the last KEY_LIFT_SESSIONS workouts with the
-    exercise; with one workout there is no trend yet (change None).
-    """
-    if plan is None:
-        return []
-    lifts = []
-    for name in _key_lift_candidates(plan):
+    Values are weekly (Monday weeks) over the last KEY_LIFT_WEEKS weeks,
+    oldest first: the best estimated_strength() set of that week and the
+    KEY_LIFT_BEST_OF_WEEKS - 1 before it, or for a bodyweight exercise (no
+    weight logged in the window) best reps. With
+    one week there is no trend yet (change None). `switch_at` is the index of
+    the week where the best set's exercise name changed (a new variation)."""
+    since = _week_monday(date.today()) - timedelta(weeks=KEY_LIFT_WEEKS - 1)
+    rows = (db.session.query(LoggedSet, WorkoutSession.date)
+            .join(WorkoutSession, LoggedSet.session_id == WorkoutSession.id)
+            .filter(WorkoutSession.user_id == user_id,
+                    WorkoutSession.status == SESSION_STATUS_COMPLETED,
+                    WorkoutSession.date >= since, LoggedSet.reps_completed > 0)
+            .order_by(WorkoutSession.date, WorkoutSession.id, LoggedSet.id).all())
+    by_family, sessions = {}, {}
+    for ls, day in rows:
+        fam = exercise_family(ls.exercise_name)
+        by_family.setdefault(fam, []).append((ls, day))
+        sessions.setdefault(fam, set()).add(ls.session_id)
+    family_sessions = {f: len(ids) for f, ids in sessions.items()}
+
+    lifts, used = [], set()
+    for display, family in _key_lift_candidates(user_id, plan, family_sessions):
         if len(lifts) == KEY_LIFTS:
             break
-        sessions = (WorkoutSession.query.join(LoggedSet, LoggedSet.session_id == WorkoutSession.id)
-                    .filter(WorkoutSession.user_id == user_id,
-                            WorkoutSession.status == SESSION_STATUS_COMPLETED,
-                            LoggedSet.exercise_name == name, LoggedSet.reps_completed > 0)
-                    .order_by(WorkoutSession.date.desc(), WorkoutSession.id.desc())
-                    .distinct().limit(KEY_LIFT_SESSIONS).all())
-        sessions.reverse()
-        per_session = [[ls for ls in ws.logged_sets if ls.exercise_name == name and ls.reps_completed]
-                       for ws in sessions]
-        weighted = any(ls.weight_lbs and ls.weight_lbs > 0 for sets in per_session for ls in sets)
-        values, best_sets = [], []
-        for sets in per_session:
-            if weighted:
-                scored = [(estimated_strength(ls.weight_lbs, ls.reps_completed, ls.rpe), ls) for ls in sets]
-                scored = [x for x in scored if x[0] is not None]
-                if not scored:
-                    continue
-                value, best = max(scored, key=lambda x: x[0])
-                values.append(int(round(value)))
-            else:
-                best = max(sets, key=lambda ls: ls.reps_completed)
-                values.append(best.reps_completed)
-            best_sets.append(best)
-        if not values:
+        if family in used or family not in by_family:
             continue
+        used.add(family)
+        sets = by_family[family]
+        weighted = any(ls.weight_lbs and ls.weight_lbs > 0 for ls, _ in sets)
+        weeks = {}
+        for ls, day in sets:
+            if weighted:
+                value = estimated_strength(ls.weight_lbs, ls.reps_completed, ls.rpe)
+                if value is None:
+                    continue
+            else:
+                value = ls.reps_completed
+            monday = _week_monday(day)
+            if monday not in weeks or value > weeks[monday][0]:
+                weeks[monday] = (value, ls)
+        if not weeks:
+            continue
+        mondays = sorted(weeks)
+        # Each week shows the best of the last KEY_LIFT_BEST_OF_WEEKS weeks, so
+        # a deload week or a lighter variation doesn't read as lost strength.
+        values = [int(round(max(weeks[w][0] for w in mondays
+                                if m - timedelta(weeks=KEY_LIFT_BEST_OF_WEEKS - 1) <= w <= m)))
+                  for m in mondays]
+        best_sets = [weeks[m][1] for m in mondays]
         first, last, top = values[0], values[-1], best_sets[-1]
         change = None
         if len(values) > 1:
-            if weighted:
-                change = f"{int(round((last - first) / first * 100)) if first else 0:+d}%"
-            else:
-                change = f"{last - first:+d} reps"
+            unit = "lb" if weighted else "reps"
+            change = f"{last - first:+d} {unit} since {mondays[0].strftime('%b')}"
         if weighted:
             top_set = f"{_fmt_lbs(top.weight_lbs)} lb × {top.reps_completed}"
             if top.rpe:
                 top_set += f" @ RPE {top.rpe}"
         else:
             top_set = f"best set {top.reps_completed} reps"
+        switch_at = None
+        for i in range(1, len(best_sets)):
+            if best_sets[i].exercise_name != best_sets[i - 1].exercise_name:
+                switch_at = i
+        offsets = [(m - mondays[0]).days // 7 for m in mondays]
+        x_span = (_week_monday(date.today()) - mondays[0]).days // 7
+        name = display or top.exercise_name
         lifts.append({
-            "name": name, "kind": "weight" if weighted else "reps",
-            "unit": "lb" if weighted else "reps",
-            "values": values, "latest": last, "change": change,
-            "improving": last >= first, "top_set": top_set,
-            "points": _sparkline_points(values) if len(values) > 1 else "",
+            "name": name, "base_name": re.sub(r"\s*\([^)]*\)", "", name).strip() or name,
+            "variant": "; ".join(re.findall(r"\(([^)]*)\)", name)), "kind": "weight" if weighted else "reps",
+            "unit": "lb" if weighted else "reps", "values": values, "latest": last,
+            "change": change, "improving": last >= first, "top_set": top_set,
+            "workouts": family_sessions.get(family, 0),
+            "start_label": mondays[0].strftime("%b"),
+            "weeks": mondays,
+            "points": _sparkline_points(values, xs=offsets, x_span=x_span) if len(values) > 1 else "",
+            "switch_x": (round(3 + ((offsets[switch_at - 1] + offsets[switch_at]) / 2) * 94 / x_span, 1)
+                         if switch_at and x_span else None),
         })
     return lifts
+
+
+def get_strength_trend(lifts):
+    """One weekly line for the dashboard: the average, across the key lifts,
+    of each lift's percent change from its own first week (a lift's last
+    value carries over weeks it wasn't done; a lift joins the average from
+    its first week). None with fewer than two weeks. Returns {values,
+    change, start_label, points, lifts: [{name, change}]}."""
+    lifts = [l for l in lifts if len(l.get("weeks") or []) > 1 and l["values"][0]]
+    if not lifts:
+        return None
+    start = min(l["weeks"][0] for l in lifts)
+    end = max(l["weeks"][-1] for l in lifts)
+    n = (end - start).days // 7 + 1
+    if n < 2:
+        return None
+    values = []
+    for i in range(n):
+        week = start + timedelta(weeks=i)
+        pcts = []
+        for l in lifts:
+            done = [v for w, v in zip(l["weeks"], l["values"]) if w <= week]
+            if done:
+                pcts.append((done[-1] / l["values"][0] - 1) * 100)
+        values.append(round(sum(pcts) / len(pcts), 1))
+    return {
+        "values": values, "change": int(round(values[-1])), "start_label": start.strftime("%b"),
+        "points": _sparkline_points(values, width=300, height=90, pad=4),
+        "zero_y": round(90 - 4 - (0 - min(values)) / ((max(values) - min(values)) or 1) * 82, 1),
+        "high": int(round(max(values))), "low": int(round(min(values))),
+        "lifts": [{"name": l["base_name"],
+                   "change": int(round((l["values"][-1] / l["values"][0] - 1) * 100))} for l in lifts],
+    }
 
 
 def get_week_grid(user_id, weeks=WEEK_GRID_WEEKS):
@@ -1590,6 +1712,7 @@ def index():
     )
 
     days_per_week = (active_plan.days_per_week if active_plan else None) or 3
+    key_lifts = get_key_lifts(profile.id, active_plan)
     week_grid = get_week_grid(profile.id)
     this_week_days = [{"date": d["date"], "done": d["session"] is not None, "is_today": d["is_today"]}
                       for d in week_grid[-1]["days"]]
@@ -1609,7 +1732,8 @@ def index():
         streak=get_week_streak(profile.id, days_per_week),
         workout_length=get_workout_length_stats(profile.id),
         rest_stats=get_rest_stats(profile.id),
-        key_lifts=get_key_lifts(profile.id, active_plan),
+        key_lifts=key_lifts,
+        strength_trend=get_strength_trend(key_lifts),
         week_grid=week_grid,
         this_week_days=this_week_days,
         phase_color_map=build_phase_color_map(active_plan),

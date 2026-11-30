@@ -3907,75 +3907,177 @@ class TestKeyLifts:
 
     def _lifts(self, application, profile_id, plan_id):
         with application.app_context():
-            return flask_app.get_key_lifts(profile_id, db.session.get(WorkoutPlan, plan_id))
+            plan = db.session.get(WorkoutPlan, plan_id) if plan_id else None
+            return flask_app.get_key_lifts(profile_id, plan)
 
-    def test_trend_per_lift_oldest_first(self, application, profile, active_plan, upper_body):
-        for i, w in enumerate((100, 105, 110)):
-            _dash_session(application, profile, date.today() - timedelta(days=10 - i), upper_body,
-                          sets=[("Bench Press", 1, w, 10, 7), ("Bench Press", 2, w - 10, 10, 8)])
-        lifts = self._lifts(application, profile, active_plan)
-        bench = lifts[0]
+    def _weekly(self, application, profile, pw, name, weights, reps=10, rpe=None, weeks_ago_first=None):
+        """One session a week, oldest first, ending this week."""
+        start = len(weights) - 1 if weeks_ago_first is None else weeks_ago_first
+        for i, w in enumerate(weights):
+            _dash_session(application, profile, _monday(start - i), pw,
+                          sets=[(name, 1, w, reps, rpe)])
+
+    def _old_plan(self, application, profile, workouts):
+        """An inactive earlier plan. workouts: [[(name, sets), ...], ...]"""
+        with application.app_context():
+            plan = WorkoutPlan(user_id=profile, name="Old Plan", description="", days_per_week=3,
+                               plan_json="{}", status="inactive")
+            db.session.add(plan)
+            db.session.flush()
+            for i, exercises in enumerate(workouts):
+                pw = PlannedWorkout(plan_id=plan.id, day_of_week=f"Day {i}", workout_name=f"Old {i}",
+                                    order_index=i)
+                db.session.add(pw)
+                db.session.flush()
+                for j, (name, sets) in enumerate(exercises):
+                    db.session.add(PlannedExercise(planned_workout_id=pw.id, exercise_name=name,
+                                                   exercise_type="main", sets_prescribed=sets,
+                                                   reps_prescribed="8", rest_seconds=90, order_index=j))
+            db.session.commit()
+            return plan.id
+
+    def test_exercise_family_links_renamed_exercises(self):
+        fam = flask_app.exercise_family
+        assert fam("Incline Dumbbell Press (Stop at Upper Arms Parallel)") == fam("Incline Dumbbell Press")
+        assert (fam("Overhead DB Triceps Extension (Seated, Two Hands)")
+                == fam("Overhead Dumbbell Tricep Extension (Two Hands, One Dumbbell)"))
+        assert fam("Chest-Supported Incline DB Row") == fam("Chest-Supported Incline Dumbbell Row (Neutral Grip)")
+        assert fam("Dumbbell Step-Up with Pause") == fam("Dumbbell Step-Up")
+        assert fam("Barbell Front Squat") != fam("Box Squat to Pain-Free Depth (Goblet, Progressing to Barbell)")
+        # Seen in real logs: dash suffixes, plurals, word order.
+        assert fam("Incline Dumbbell Press — TEMPO (3-1-1)") == fam("Incline Dumbbell Press")
+        assert fam("Leg Extensions") == fam("Leg Extension")
+        assert fam("Dumbbell Hammer Curls") == fam("Dumbbell Hammer Curl")
+        assert fam("Bent-Over Barbell Row") == fam("Barbell Bent-Over Row")
+        assert fam("Barbell Floor Press") != fam("Dumbbell Floor Press")
+        assert fam("Light Incline Dumbbell Press") != fam("Incline Dumbbell Press")
+
+    def test_weekly_trend_over_the_family(self, application, profile, active_plan, upper_body):
+        # Earlier plan logged "Bench Press (Paused)"; today's plan says "Bench Press".
+        self._weekly(application, profile, upper_body, "Bench Press (Paused)", [100, 105], rpe=7,
+                     weeks_ago_first=3)
+        self._weekly(application, profile, upper_body, "Bench Press", [110], rpe=7, weeks_ago_first=0)
+        bench = self._lifts(application, profile, active_plan)[0]
         assert bench["name"] == "Bench Press" and bench["kind"] == "weight"
         assert bench["values"] == [143, 150, 158]
-        assert bench["latest"] == 158 and bench["change"] == "+10%"
+        assert bench["latest"] == 158
+        first_month = _monday(3).strftime("%b")
+        assert bench["change"] == f"+15 lb since {first_month}"
         assert bench["top_set"] == "110 lb × 10 @ RPE 7"
-        assert "points" in bench
+        assert bench["points"]
+
+    def test_best_set_of_the_week(self, application, profile, active_plan, upper_body):
+        monday = _monday(1)
+        _dash_session(application, profile, monday, upper_body, sets=[("Bench Press", 1, 100, 10, None)])
+        _dash_session(application, profile, monday + timedelta(days=2), upper_body,
+                      sets=[("Bench Press", 1, 120, 10, None)])
+        _dash_session(application, profile, _monday(0), upper_body, sets=[("Bench Press", 1, 90, 10, None)])
+        # A lighter week (deload, light variation) doesn't pull the line down:
+        # each week shows the best of the last 4 weeks.
+        assert self._lifts(application, profile, active_plan)[0]["values"] == [160, 160]
+
+    def test_four_week_best_lets_a_real_drop_show(self, application, profile, active_plan, upper_body):
+        self._weekly(application, profile, upper_body, "Bench Press", [120, 90, 90, 90, 90, 90])
+        assert self._lifts(application, profile, active_plan)[0]["values"] == [160, 160, 160, 160, 120, 120]
+
+    def test_only_the_last_52_weeks(self, application, profile, active_plan, upper_body):
+        self._weekly(application, profile, upper_body, "Bench Press", [80 + i for i in range(56)])
+        bench = self._lifts(application, profile, active_plan)[0]
+        assert len(bench["values"]) == 52
 
     def test_bodyweight_lift_shows_best_reps(self, application, profile, active_plan, upper_body):
         for i, reps in enumerate((5, 6, 8)):
-            _dash_session(application, profile, date.today() - timedelta(days=10 - i), upper_body,
+            _dash_session(application, profile, _monday(2 - i), upper_body,
                           sets=[("Pull-Ups", 1, None, reps, 8), ("Pull-Ups", 2, None, reps - 1, 9)])
-        pull = self._lifts(application, profile, active_plan)[0]
+        pull = [l for l in self._lifts(application, profile, active_plan) if l["name"] == "Pull-Ups"][0]
         assert pull["kind"] == "reps"
         assert pull["values"] == [5, 6, 8]
-        assert pull["change"] == "+3 reps"
+        assert pull["change"] == f"+3 reps since {_monday(2).strftime('%b')}"
         assert pull["top_set"] == "best set 8 reps"
 
-    def _log_all(self, application, profile, upper_body, counts):
-        """Log each exercise in `counts` that many times (weighted, 10 reps)."""
-        with application.app_context():
-            pw_of = {pe.exercise_name: pe.planned_workout_id for pe in PlannedExercise.query.all()}
-        for name, n in counts.items():
-            for i in range(n):
-                _dash_session(application, profile, date.today() - timedelta(days=20 - i), pw_of[name],
-                              sets=[(name, 1, 50, 10, 7)])
-
-    def test_signature_lift_of_each_workout_first(self, application, profile, active_plan, upper_body):
-        # Signature = each workout's first main exercise with 3+ sets, in plan
-        # order, however often other exercises were logged; then the rest.
-        self._log_all(application, profile, upper_body,
-                      {"Bench Press": 2, "Pull-Ups": 9, "Squats": 2, "Burpees": 2})
+    def test_current_signature_lifts_with_history_come_first(self, application, profile, active_plan, upper_body):
+        for name in ("Bench Press", "Pull-Ups", "Squats", "Burpees"):
+            self._weekly(application, profile, upper_body, name, [50, 55, 60])
         names = [l["name"] for l in self._lifts(application, profile, active_plan)]
-        assert names == ["Bench Press", "Squats", "Burpees", "Pull-Ups"]
+        assert names[:3] == ["Bench Press", "Squats", "Burpees"]
 
-    def test_signature_is_the_first_exercise_with_three_sets(self, application, profile, active_plan, upper_body):
-        with application.app_context():
-            PlannedExercise.query.filter_by(exercise_name="Bench Press").one().sets_prescribed = 2
-            db.session.commit()
-        self._log_all(application, profile, upper_body,
-                      {"Bench Press": 2, "Pull-Ups": 2, "Squats": 2, "Burpees": 2})
+    def test_lifts_with_little_history_give_way_to_past_main_lifts(self, application, profile, active_plan,
+                                                                    upper_body):
+        # The new plan's lifts were done once; the earlier plan's signature
+        # lifts have months of history, so they fill the tiles.
+        self._old_plan(application, profile, [
+            [("Barbell Front Squat", 4), ("Dead Bug", 2)],
+            [("Sumo Dumbbell Deadlift", 3), ("Side Plank", 2)],
+            [("Leg Extension", 2), ("Z-Press", 3)],
+        ])
+        for name in ("Bench Press", "Pull-Ups", "Squats", "Burpees"):
+            self._weekly(application, profile, upper_body, name, [50])
+        self._weekly(application, profile, None, "Barbell Front Squat", [100, 105, 110, 115])
+        self._weekly(application, profile, None, "Sumo Dumbbell Deadlift", [80, 85, 90])
+        self._weekly(application, profile, None, "Z-Press (Seated Floor Overhead Press)", [40, 45, 50, 55, 60])
+        self._weekly(application, profile, None, "Leg Extension", [60] * 8)
+        self._weekly(application, profile, None, "Dead Bug", [None] * 10)
+        self._weekly(application, profile, None, "Side Plank", [None] * 10)
+        # A deload workout's first exercise has only 2 sets: not a signature lift.
+        self._old_plan(application, profile, [[("Bodyweight Squat (Slow Tempo)", 2)]])
+        self._weekly(application, profile, None, "Bodyweight Squats", [None] * 12)
         names = [l["name"] for l in self._lifts(application, profile, active_plan)]
-        assert names == ["Pull-Ups", "Squats", "Burpees", "Bench Press"]
+        # Past signature lifts, most workouts first; never Dead Bug or Side Plank,
+        # and no "first workout" tiles while lifts with history qualify.
+        assert names == ["Z-Press (Seated Floor Overhead Press)", "Barbell Front Squat", "Sumo Dumbbell Deadlift"]
 
-    def test_lifts_never_logged_are_skipped(self, application, profile, active_plan, upper_body):
-        self._log_all(application, profile, upper_body, {"Squats": 2, "Pull-Ups": 1})
-        names = [l["name"] for l in self._lifts(application, profile, active_plan)]
-        assert names == ["Squats", "Pull-Ups"]
+    def test_tile_uses_the_latest_logged_name_for_past_lifts(self, application, profile, active_plan):
+        self._old_plan(application, profile, [[("Z-Press", 3)]])
+        self._weekly(application, profile, None, "Z-Press", [40, 45], weeks_ago_first=4)
+        self._weekly(application, profile, None, "Z-Press (Seated Floor Overhead Press)", [50], weeks_ago_first=0)
+        z = self._lifts(application, profile, active_plan)[0]
+        assert z["name"] == "Z-Press (Seated Floor Overhead Press)"
+        assert len(z["values"]) == 3
 
-    def test_one_workout_shows_without_a_trend(self, application, profile, active_plan, upper_body):
-        self._log_all(application, profile, upper_body, {"Bench Press": 1})
+    def test_new_user_falls_back_to_plan_lifts_done_once(self, application, profile, active_plan, upper_body):
+        _dash_session(application, profile, date.today(), upper_body, sets=[("Bench Press", 1, 50, 10, 7)])
         bench = self._lifts(application, profile, active_plan)[0]
         assert bench["values"] == [72]     # 50 lb x 10 @ RPE 7
         assert bench["change"] is None and bench["points"] == ""
 
-    def test_at_most_four_and_twelve_sessions(self, application, profile, active_plan, upper_body):
-        for i in range(14):
-            _dash_session(application, profile, date.today() - timedelta(days=20 - i), upper_body,
-                          sets=[("Bench Press", 1, 100 + i, 10, None)])
-        bench = self._lifts(application, profile, active_plan)[0]
-        assert len(bench["values"]) == 12
+    def test_at_most_four(self, application, profile, active_plan, upper_body):
+        self._old_plan(application, profile, [[("Deadlift", 3), ("Row", 3)]])
+        for name in ("Bench Press", "Pull-Ups", "Squats", "Burpees", "Deadlift", "Row"):
+            self._weekly(application, profile, upper_body, name, [50, 55, 60])
+        assert len(self._lifts(application, profile, active_plan)) == 4
+
+    def test_works_without_an_active_plan(self, application, profile):
+        self._old_plan(application, profile, [[("Deadlift", 3)]])
+        self._weekly(application, profile, None, "Deadlift", [100, 110, 120])
+        assert [l["name"] for l in self._lifts(application, profile, None)] == ["Deadlift"]
+
+    def test_strength_trend_averages_percent_change(self, application, profile, active_plan, upper_body):
+        # Bench +5% then +10%; Squats has no workout in the middle week, so it carries 0% over, then +20%.
+        self._weekly(application, profile, upper_body, "Bench Press", [99, 104, 109], weeks_ago_first=2)
+        _dash_session(application, profile, _monday(3), upper_body, sets=[("Squats", 1, 300, 10, None)])
+        self._weekly(application, profile, upper_body, "Squats", [300], weeks_ago_first=2)
+        self._weekly(application, profile, upper_body, "Squats", [360], weeks_ago_first=0)
         with application.app_context():
-            assert len(flask_app.get_key_lifts(profile, None)) == 0
+            plan = db.session.get(WorkoutPlan, active_plan)
+            trend = flask_app.get_strength_trend(flask_app.get_key_lifts(profile, plan))
+        # Week -3: squat only (0%); then bench joins at 0%; then bench +5%, squat 0%; then +10% and +20%.
+        assert trend["values"] == pytest.approx([0.0, 0.0, 2.5, 15.0], abs=0.5)
+        assert trend["change"] == 15 and trend["start_label"] == _monday(3).strftime("%b")
+        assert trend["points"]
+
+    def test_no_strength_trend_without_two_weeks(self, application, profile, active_plan, upper_body):
+        self._weekly(application, profile, upper_body, "Bench Press", [100])
+        with application.app_context():
+            plan = db.session.get(WorkoutPlan, active_plan)
+            assert flask_app.get_strength_trend(flask_app.get_key_lifts(profile, plan)) is None
+
+    def test_history_popup_includes_renamed_variants(self, application, profile, upper_body):
+        self._weekly(application, profile, upper_body, "Incline Dumbbell Press", [40, 45], weeks_ago_first=3)
+        self._weekly(application, profile, upper_body, "Incline Dumbbell Press (Stop at Upper Arms Parallel)",
+                     [30], weeks_ago_first=0)
+        with application.app_context():
+            hist = flask_app.get_exercise_history(profile, "Incline Dumbbell Press (Stop at Upper Arms Parallel)")
+        assert [h["volume"] for h in hist] == [400, 450, 300]
 
 
 class TestWeekGrid:
@@ -4037,10 +4139,13 @@ class TestDashboardLayout:
 
     def test_key_lift_tiles_open_the_history_chart(self, client, application, profile, active_plan, upper_body):
         for i in range(3):
-            _dash_session(application, profile, date.today() - timedelta(days=5 - i), upper_body,
+            _dash_session(application, profile, _monday(2 - i), upper_body,
                           sets=[("Bench Press", 1, 100 + 5 * i, 10, 7)])
         html = client.get("/").data.decode()
         assert 'id="keyLifts"' in html
+        tile = html[html.index('data-exercise-name="Bench Press"'):]
+        tile = tile[:tile.index("</button>")]
+        assert "3 workouts" in tile and " lb since " in tile
         assert 'data-exercise-name="Bench Press"' in html
         assert "openExerciseHistory(this.dataset.exerciseName)" in html
         assert 'id="exerciseHistoryModal"' in html
@@ -4051,6 +4156,21 @@ class TestDashboardLayout:
             _full_week(application, profile, w)
         html = client.get("/calendar").data.decode()
         assert "Week streak: <strong>2</strong>" in html
+
+    def test_strength_trend_card(self, client, application, profile, active_plan, upper_body):
+        for name in ("Bench Press", "Squats"):
+            for i, w in enumerate((100, 110, 120)):
+                _dash_session(application, profile, _monday(2 - i), upper_body, sets=[(name, 1, w, 10, None)])
+        html = client.get("/").data.decode()
+        assert 'id="strengthTrend"' in html and "+20%" in html
+        assert html.index('id="keyLifts"') < html.index('id="strengthTrend"') < html.index('id="weekGrid"')
+
+    def test_variation_switch_is_marked(self, client, application, profile, active_plan, upper_body):
+        _dash_session(application, profile, _monday(2), upper_body, sets=[("Bench Press", 1, 100, 10, 7)])
+        _dash_session(application, profile, _monday(1), upper_body, sets=[("Bench Press", 1, 105, 10, 7)])
+        _dash_session(application, profile, _monday(0), upper_body, sets=[("Bench Press (Paused)", 1, 90, 10, 7)])
+        html = client.get("/").data.decode()
+        assert 'class="lift-switch"' in html and "variation changed" in html
 
     def test_a_lift_done_once_says_so(self, client, application, profile, active_plan, upper_body):
         _dash_session(application, profile, date.today(), upper_body, sets=[("Bench Press", 1, 50, 10, 7)])
