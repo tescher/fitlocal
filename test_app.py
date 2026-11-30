@@ -261,8 +261,8 @@ check("Generate plan Past Plans shows inactive plan", plan_data["plan_name"].enc
 print("\n--- Dashboard ---")
 r = client.get("/")
 check("GET / returns 200", r.status_code == 200)
-check("Shows streak", b"Streak" in r.data)
-check("Shows mini calendar", b"mini-calendar" in r.data)
+check("Shows week streak", b"Week streak" in r.data)
+check("Shows 12-week grid", b'id="weekGrid"' in r.data)
 check("Shows phase info", b"Foundation" in r.data or b"phase-card" in r.data)
 
 # 8. Workout today (depends on day of week)
@@ -1524,23 +1524,22 @@ actual_middots = r_hist_ph.data.decode().count("&middot;")
 check("History listing middot count matches sessions with a phase_name",
       actual_middots == expected_middots)
 
-# Dashboard Monthly Calendar
-print("\n--- Dashboard Monthly Calendar ---")
+# Monthly Calendar (the Calendar page; the dashboard shows a 12-week grid instead)
+print("\n--- Monthly Calendar ---")
 
-r = client.get("/")
+r = client.get("/calendar")
 html_dash = r.data.decode()
 
 # Calendar element is present
-check("Dashboard has month-calendar element", 'month-calendar' in html_dash)
+check("Calendar page has the month grid", 'calendar-grid' in html_dash)
 
 # Week starts on Sunday (first header cell is Sun, not Mon)
 import re as _re_cal
-_first_dow = _re_cal.search(r'class="month-cal-dow">(\w+)<', html_dash)
+_first_dow = _re_cal.search(r'class="cal-header">(\w+)<', html_dash)
 check("Calendar week starts on Sunday", _first_dow is not None and _first_dow.group(1) == 'Sun')
 
 # Prev/next navigation links are present
-check("Dashboard calendar has prev-month link", 'cal_month' in html_dash and '&lt;' in html_dash or '<' in html_dash)
-check("Dashboard calendar has next-month link", 'cal_month' in html_dash)
+check("Calendar has prev/next month links", html_dash.count('month=') >= 2)
 
 # Session dots link to /history/<session_id>
 import re as _re
@@ -1568,13 +1567,13 @@ with app.app_context():
     db.session.commit()
     grey_session_id = grey_session.id
 
-r_grey = client.get("/")
+r_grey = client.get("/calendar")
 html_grey = r_grey.data.decode()
 check("No-phase session dot uses dark grey color",
       f'/history/{grey_session_id}' in html_grey and '#555' in html_grey or 'dark-grey' in html_grey or 'no-phase' in html_grey)
 
 # Legend is present when plan has phases
-check("Dashboard calendar shows phase legend", 'phase-legend' in html_dash)
+check("Calendar shows phase legend", 'phase-legend' in html_dash)
 check("Legend contains Foundation", 'Foundation' in html_dash)
 
 # Calendar dot tooltips
@@ -1634,7 +1633,7 @@ with app.app_context():
     tip_orphan_id = tip_orphan.id
     tip_workout_name = pw_tip.workout_name
 
-r_tip = client.get(f"/?cal_year={_tip_year}&cal_month={_tip_month}")
+r_tip = client.get(f"/calendar?year={_tip_year}&month={_tip_month}")
 html_tip = r_tip.data.decode()
 
 check(

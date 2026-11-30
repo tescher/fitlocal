@@ -2,85 +2,16 @@
 {% import "_calendar_macros.html" as cal %}
 {% block title %}FitLocal - Dashboard{% endblock %}
 {% block content %}
-<h1>Welcome, {{ profile.name }}!</h1>
-
-<div class="stats-grid">
-    <div class="stat-card">
-        <div class="stat-value">{{ days_trained }}</div>
-        <div class="stat-label">Days This Week</div>
-    </div>
-    <div class="stat-card">
-        <div class="stat-value">{{ last_session.date.strftime('%b %d') if last_session else '---' }}</div>
-        <div class="stat-label">Last Session</div>
-    </div>
-    <div class="stat-card">
-        <div class="stat-value streak-value">{{ profile.current_streak }}</div>
-        <div class="stat-label">Streak</div>
-    </div>
-    <div class="stat-card">
-        <div class="stat-value">{{ profile.longest_streak }}</div>
-        <div class="stat-label">Best Streak</div>
-    </div>
-</div>
-
-<!-- Mini Calendar -->
-<div class="mini-calendar">
-    {% for day in mini_cal %}
-    <div class="mini-day {{ 'completed' if day.completed else '' }} {{ 'today' if day.is_today else '' }}">
-        <span class="mini-day-name">{{ day.date.strftime('%a') }}</span>
-        <span class="mini-day-num">{{ day.date.day }}</span>
-        {% if day.completed %}<span class="mini-check">&#10003;</span>{% endif %}
-    </div>
-    {% endfor %}
-</div>
-
-<!-- Month Calendar -->
-<div class="month-calendar card" id="month-calendar">
-    <div class="month-cal-header">
-        <a href="{{ url_for('index', cal_year=cal_prev_year, cal_month=cal_prev_month) }}" class="month-cal-nav">&lsaquo;</a>
-        <strong>{{ cal_month_name }} {{ cal_year }}</strong>
-        <a href="{{ url_for('index', cal_year=cal_next_year, cal_month=cal_next_month) }}" class="month-cal-nav">&rsaquo;</a>
-    </div>
-
-    <div class="month-cal-grid">
-        {% for label in ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'] %}
-        <div class="month-cal-dow">{{ label }}</div>
-        {% endfor %}
-
-        {% for week in cal_weeks %}
-        {% for day in week %}
-        {% if day is none %}
-        <div class="month-cal-day empty"></div>
-        {% else %}
-        <div class="month-cal-day {{ 'today' if day.is_today else '' }}">
-            <span class="month-cal-num">{{ day.day }}</span>
-            {{ cal.phase_dots(day) }}
-        </div>
-        {% endif %}
-        {% endfor %}
-        {% endfor %}
-    </div>
-
-    {{ cal.phase_legend(phase_color_map) }}
-</div>
-
-{% if current_phase %}
-<div class="phase-card">
-    <div class="phase-header">
-        <span class="phase-badge {{ current_phase.phase_type }}">{{ current_phase.phase_type|upper }}</span>
-        <strong>{{ current_phase.phase_name }}</strong>
-        {% if plan_position and plan_position.phase_total_workouts %}
-        <span class="text-muted">Workout {{ plan_position.workout_in_phase }} of {{ plan_position.phase_total_workouts }}</span>
-        {% endif %}
-    </div>
-    <p class="text-muted">{{ current_phase.description }}</p>
-    {% if current_phase.nutrition_guide %}
-    <div class="nutrition-tip">
-        <strong>Nutrition Tip:</strong> {{ current_phase.nutrition_guide }}
-    </div>
+{# Dashboard: next workout first, then four numbers, key lift trends, and a
+   12-week consistency grid. Stats come from get_week_streak(),
+   get_workout_length_stats(), get_rest_stats(), get_key_lifts() and
+   get_week_grid() in app.py. #}
+<div class="dash-hello">
+    <h1>Welcome back, {{ profile.name }}</h1>
+    {% if plan_position and plan_position.phase_name %}
+    <span class="dash-chip">{{ plan_position.phase_name }}{% if plan_position.phase_total_workouts %} · workout {{ plan_position.workout_in_phase }} of {{ plan_position.phase_total_workouts }}{% endif %}</span>
     {% endif %}
 </div>
-{% endif %}
 
 {% if paused_session %}
 <div class="alert alert-warning mb-2">
@@ -94,35 +25,151 @@
         </form>
     </div>
 </div>
+{% elif active_plan %}
+<div class="card dash-next">
+    <div class="dash-next-main">
+        <div class="dash-label">Next Up</div>
+        {% if next_workout %}
+        <div class="dash-next-name">{{ next_workout.workout_name }}</div>
+        <div class="text-muted dash-small">
+            {{ next_exercise_count }} exercise{{ '' if next_exercise_count == 1 else 's' }}{% if workout_length %} · usually about {{ workout_length.avg_minutes }} min{% endif %}{% if plan_position and plan_position.is_recovery %} · recovery{% endif %}
+        </div>
+        {% else %}
+        <p class="text-muted">No workouts found in your plan.</p>
+        {% endif %}
+        <div class="dash-week" aria-label="This week: {{ streak.this_week }} of {{ streak.target }} workouts">
+            {% for d in this_week_days %}
+            <span class="dash-week-day{{ ' done' if d.done }}{{ ' today' if d.is_today }}" title="{{ d.date.strftime('%a %b') }} {{ d.date.day }}">{{ d.date.strftime('%a')[0] }}</span>
+            {% endfor %}
+            <span class="text-muted dash-small">{{ streak.this_week }} of {{ streak.target }} this week</span>
+        </div>
+    </div>
+    {% if next_workout %}
+    <a href="{{ url_for('workout_today') }}" class="btn btn-primary dash-start">Start Workout</a>
+    {% endif %}
+    {% if next_general_note or next_specific_note %}
+    <div class="dash-notes">
+        {% if next_general_note %}<p><strong>Notes from last workout:</strong> {{ next_general_note }}</p>{% endif %}
+        {% if next_specific_note %}<p><strong>Notes from last {{ next_workout.workout_name }}:</strong> {{ next_specific_note }}</p>{% endif %}
+    </div>
+    {% endif %}
+</div>
+{% else %}
+<div class="card">
+    <h2>Get Started</h2>
+    <p class="mb-2">You don't have an active workout plan yet.</p>
+    <a href="{{ url_for('generate_plan') }}" class="btn btn-primary">Generate a Plan</a>
+</div>
 {% endif %}
 
-{% if active_plan and not paused_session %}
-    <div class="card">
-        <h2>Next Up</h2>
-        {% if next_workout %}
-            <p class="mb-2"><strong>{{ next_workout.workout_name }}</strong></p>
-            {% if plan_position %}
-            <p class="text-muted" style="font-size:0.85rem; margin-bottom:0.75rem;">
-                {{ plan_position.phase_name }}{% if plan_position.is_recovery %} (Recovery){% endif %}
-                {% if plan_position.phase_total_workouts %} · Workout {{ plan_position.workout_in_phase }} of {{ plan_position.phase_total_workouts }}{% endif %}
-            </p>
-            {% endif %}
-            {% if next_general_note %}
-            <p class="mb-1" style="font-size:0.9rem;"><strong>Notes from last workout:</strong> {{ next_general_note }}</p>
-            {% endif %}
-            {% if next_specific_note %}
-            <p class="mb-2" style="font-size:0.9rem;"><strong>Notes from last {{ next_workout.workout_name }}:</strong> {{ next_specific_note }}</p>
-            {% endif %}
-            <a href="{{ url_for('workout_today') }}" class="btn btn-primary">Start Workout</a>
+<div class="dash-stats" id="dashStats">
+    <div class="dash-stat">
+        <div class="dash-stat-value">{{ streak.current }} <small>week{{ '' if streak.current == 1 else 's' }}</small></div>
+        <div class="dash-stat-label">Week streak · {{ streak.target }} days a week</div>
+        <div class="dash-stat-note{{ ' good' if streak.current and streak.current >= streak.best }}">Best {{ streak.best }} week{{ '' if streak.best == 1 else 's' }}</div>
+    </div>
+    <div class="dash-stat">
+        {% if workout_length %}
+        <div class="dash-stat-value">{{ workout_length.avg_minutes }} <small>min</small></div>
+        <div class="dash-stat-label">Avg workout · last {{ workout_length.count }}</div>
+        {% if workout_length.delta_minutes is not none %}
+        <div class="dash-stat-note">{% if workout_length.delta_minutes > 0 %}▲ {{ workout_length.delta_minutes }} min{% elif workout_length.delta_minutes < 0 %}▼ {{ -workout_length.delta_minutes }} min{% else %}Same{% endif %} vs previous 10</div>
+        {% endif %}
         {% else %}
-            <p class="text-muted">No workouts found in your plan.</p>
+        <div class="dash-stat-value">—</div>
+        <div class="dash-stat-label">Avg workout</div>
+        <div class="dash-stat-note">Shows after your first timed workout</div>
         {% endif %}
     </div>
-{% elif not active_plan %}
-    <div class="card">
-        <h2>Get Started</h2>
-        <p class="mb-2">You don't have an active workout plan yet.</p>
-        <a href="{{ url_for('generate_plan') }}" class="btn btn-primary">Generate a Plan</a>
+    <div class="dash-stat">
+        {% if rest_stats %}
+        {% set rest_diff = rest_stats.avg_rest - rest_stats.avg_planned %}
+        <div class="dash-stat-value" title="Set to set: {{ rest_stats.avg_gap | mmss }} including the set itself">{{ rest_stats.avg_rest | mmss }}</div>
+        <div class="dash-stat-label">Avg rest between sets</div>
+        <div class="dash-stat-note{{ ' warn' if rest_diff > 15 }}">Plan {{ rest_stats.avg_planned | mmss }} · {% if rest_diff > 5 %}{{ rest_diff }} s long{% elif rest_diff < -5 %}{{ -rest_diff }} s short{% else %}on plan{% endif %}</div>
+        {% else %}
+        <div class="dash-stat-value">—</div>
+        <div class="dash-stat-label">Avg rest between sets</div>
+        <div class="dash-stat-note">Tap the clock after each set to track rest</div>
+        {% endif %}
     </div>
+    <div class="dash-stat">
+        {% if last_session %}
+        <div class="dash-stat-value">{{ last_session.date.strftime('%a') }}</div>
+        <div class="dash-stat-label">Last session · {{ last_session.date.strftime('%b') }} {{ last_session.date.day }}</div>
+        <div class="dash-stat-note">{{ last_session.planned_workout.workout_name if last_session.planned_workout else 'Workout' }}{% if last_session.overall_feeling %} · felt {{ last_session.overall_feeling }}/5{% endif %}</div>
+        {% else %}
+        <div class="dash-stat-value">—</div>
+        <div class="dash-stat-label">Last session</div>
+        <div class="dash-stat-note">No workouts logged yet</div>
+        {% endif %}
+    </div>
+</div>
+
+{% if key_lifts %}
+<div class="card dash-section" id="keyLifts">
+    <div class="dash-section-head">
+        <span class="dash-label">Key lifts · estimated strength</span>
+        <a href="{{ url_for('history') }}">History</a>
+    </div>
+    <div class="dash-lifts">
+        {% for lift in key_lifts %}
+        <button type="button" class="lift-tile" data-exercise-name="{{ lift.name }}" onclick="openExerciseHistory(this.dataset.exerciseName)" aria-label="{{ lift.name }}: {{ lift.latest }} {{ lift.unit }}, {{ lift.change }}. Open history chart">
+            <span class="lift-name">{{ lift.name }}</span>
+            <span class="lift-row">
+                <span class="lift-value">{{ lift.latest }} <small>{{ lift.unit }}</small></span>
+                <span class="lift-change{{ ' down' if not lift.improving }}">{{ lift.change }}</span>
+            </span>
+            <svg class="lift-spark" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><polyline points="{{ lift.points }}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
+            <span class="lift-top">{{ lift.top_set }}</span>
+        </button>
+        {% endfor %}
+    </div>
+    <p class="text-muted dash-small dash-footnote">Best set of each of the last 12 workouts with that lift. Weight × reps, adjusted for RPE; bodyweight moves show best reps. Tap a lift for its full chart.</p>
+</div>
 {% endif %}
+
+<div class="dash-bottom{{ ' single' if not current_phase }}">
+    <div class="card dash-section">
+        <div class="dash-section-head">
+            <span class="dash-label">Last 12 weeks</span>
+            <a href="{{ url_for('calendar_view') }}">Full calendar →</a>
+        </div>
+        <div class="week-grid" id="weekGrid">
+            {% for label in ['M', '', 'W', '', 'F', '', 'S'] %}<span class="wg-label">{{ label }}</span>{% endfor %}
+            {% for week in week_grid %}
+            {% for d in week.days %}
+            {% if d.session %}
+            <a class="wg-day done{{ ' today' if d.is_today }}" href="{{ url_for('session_detail', session_id=d.session.id) }}" style="background:{{ d.session.color }};" title="{{ d.session.title }}" aria-label="{{ d.session.title }}"></a>
+            {% else %}
+            <span class="wg-day{{ ' today' if d.is_today }}{{ ' future' if d.is_future }}"></span>
+            {% endif %}
+            {% endfor %}
+            {% endfor %}
+        </div>
+        {{ cal.phase_legend(phase_color_map) }}
+    </div>
+
+    {% if current_phase %}
+    <div class="card dash-section">
+        <div class="dash-section-head">
+            <span class="dash-label">Current phase</span>
+            <span class="phase-badge {{ current_phase.phase_type }}">{{ current_phase.phase_type|upper }}</span>
+        </div>
+        <strong>{{ current_phase.phase_name }}</strong>
+        {% if plan_position and plan_position.phase_total_workouts %}
+        <div class="dash-progress" role="progressbar" aria-valuemin="0" aria-valuemax="{{ plan_position.phase_total_workouts }}" aria-valuenow="{{ plan_position.workout_in_phase }}"><span style="width: {{ (100 * plan_position.workout_in_phase / plan_position.phase_total_workouts)|round|int }}%;"></span></div>
+        <div class="text-muted dash-small">Workout {{ plan_position.workout_in_phase }} of {{ plan_position.phase_total_workouts }}</div>
+        {% endif %}
+        {% if current_phase.description %}<p class="text-muted dash-small mt-1">{{ current_phase.description }}</p>{% endif %}
+        {% if current_phase.nutrition_guide %}
+        <div class="nutrition-tip">
+            <strong>Nutrition Tip:</strong> {{ current_phase.nutrition_guide }}
+        </div>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+
+{% include "_exercise_history_modal.html" %}
 {% endblock %}

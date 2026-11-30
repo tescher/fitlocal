@@ -4017,5 +4017,11 @@ class TestDashboardLayout:
         assert 'id="exerciseHistoryModal"' in html
         assert "<polyline" in html
 
+    def test_calendar_page_shows_the_week_streak(self, client, application, profile, active_plan):
+        for w in (1, 2):
+            _full_week(application, profile, w)
+        html = client.get("/calendar").data.decode()
+        assert "Week streak: <strong>2</strong>" in html
+
     def test_no_key_lifts_without_history(self, client, profile, active_plan):
         assert 'id="keyLifts"' not in client.get("/").data.decode()

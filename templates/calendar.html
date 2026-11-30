@@ -12,7 +12,7 @@
 
 {% if profile %}
 <div class="streak-display mb-2">
-    Current Streak: <strong>{{ profile.current_streak }}</strong> | Best Streak: <strong>{{ profile.longest_streak }}</strong>
+    Week streak: <strong>{{ streak.current }}</strong> | Best: <strong>{{ streak.best }}</strong> <span class="text-muted">(weeks with {{ streak.target }} workout days)</span>
 </div>
 {% endif %}
 

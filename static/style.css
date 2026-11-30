@@ -1140,69 +1140,7 @@ tr:hover {
 .legend-dot.today { border: 2px solid var(--primary); background: var(--surface); }
 .legend-dot.planned { background: var(--primary-soft); border: 1px solid var(--primary-border); }
 
-/* ===== Month Calendar (Dashboard) ===== */
-.month-calendar {
-    margin-bottom: 1.5rem;
-}
-
-.month-cal-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 0.75rem;
-    font-size: 1rem;
-}
-
-.month-cal-nav {
-    font-size: 1.5rem;
-    line-height: 1;
-    color: var(--primary);
-    text-decoration: none;
-    padding: 0 0.5rem;
-    font-weight: 700;
-}
-
-.month-cal-nav:hover { opacity: 0.7; }
-
-.month-cal-grid {
-    display: grid;
-    grid-template-columns: repeat(7, 1fr);
-    gap: 2px;
-}
-
-.month-cal-dow {
-    text-align: center;
-    font-size: 0.7rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    color: var(--text-muted);
-    padding: 0.25rem 0;
-}
-
-.month-cal-day {
-    min-height: 52px;
-    padding: 0.2rem 0.25rem;
-    border-radius: 6px;
-    background: var(--surface-alt);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-}
-
-.month-cal-day.empty { background: transparent; }
-
-.month-cal-day.today {
-    background: var(--primary-soft);
-    outline: 2px solid var(--primary);
-    outline-offset: -2px;
-}
-
-.month-cal-num {
-    font-size: 0.75rem;
-    color: var(--text-muted);
-    line-height: 1.2;
-}
-
+/* ===== Calendar phase dots (_calendar_macros.html) ===== */
 .month-cal-dots {
     flex: 1;
     display: flex;
@@ -1239,53 +1177,6 @@ tr:hover {
     display: flex;
     align-items: center;
     gap: 0.35rem;
-}
-
-/* ===== Mini Calendar (Dashboard) ===== */
-.mini-calendar {
-    display: flex;
-    gap: 0.5rem;
-    margin-bottom: 1.5rem;
-    justify-content: center;
-}
-
-.mini-day {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    padding: 0.5rem;
-    border-radius: var(--radius);
-    border: 1px solid var(--border);
-    background: var(--surface);
-    min-width: 50px;
-}
-
-.mini-day.today {
-    border-color: var(--primary);
-    border-width: 2px;
-}
-
-.mini-day.completed {
-    background: var(--success-bg);
-    border-color: var(--success-border);
-}
-
-.mini-day-name {
-    font-size: 0.7rem;
-    text-transform: uppercase;
-    color: var(--text-muted);
-    font-weight: 600;
-}
-
-.mini-day-num {
-    font-size: 1.1rem;
-    font-weight: 700;
-}
-
-.mini-check {
-    color: var(--success);
-    font-weight: 700;
-    font-size: 0.9rem;
 }
 
 /* ===== Streak Display ===== */
@@ -2024,3 +1915,289 @@ tr.hist-detail-row td {
     border-radius: var(--radius);
 }
 .draft-banner[hidden] { display: none; }
+
+/* ===== Dashboard (index.html) ===== */
+.dash-hello {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 1rem;
+}
+
+.dash-hello h1 { margin: 0; }
+
+.dash-chip {
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 0.15rem 0.7rem;
+    border-radius: 999px;
+    background: var(--primary-chip);
+    color: var(--primary-text);
+}
+
+.dash-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+}
+
+.dash-small { font-size: 0.85rem; }
+
+.dash-next {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.75rem 1.25rem;
+    align-items: center;
+}
+
+.dash-next-name {
+    font-size: 1.4rem;
+    font-weight: 700;
+    line-height: 1.25;
+}
+
+.dash-start {
+    font-size: 1.1rem;
+    padding: 0.85rem 1.6rem;
+    white-space: nowrap;
+}
+
+.dash-week {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+    margin-top: 0.6rem;
+}
+
+.dash-week-day {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    display: inline-grid;
+    place-items: center;
+    font-size: 0.7rem;
+    font-weight: 600;
+    background: var(--surface-2);
+    color: var(--text-muted);
+}
+
+.dash-week-day.done {
+    background: var(--success);
+    color: var(--on-accent);
+}
+
+.dash-week-day.today {
+    outline: 2px solid var(--primary);
+    outline-offset: 1px;
+}
+
+.dash-week .dash-small { margin-left: 0.35rem; }
+
+.dash-notes {
+    grid-column: 1 / -1;
+    background: var(--surface-2);
+    border-radius: var(--radius);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.9rem;
+}
+
+.dash-stats {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+
+.dash-stat {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0.85rem 1rem;
+    min-width: 0;
+}
+
+.dash-stat-value {
+    font-size: 1.75rem;
+    font-weight: 700;
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+}
+
+.dash-stat-value small {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.dash-stat-label {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+}
+
+.dash-stat-note {
+    font-size: 0.8rem;
+    margin-top: 0.2rem;
+}
+
+.dash-stat-note.good { color: var(--success); }
+.dash-stat-note.warn { color: var(--warning); }
+
+.dash-section-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.6rem;
+}
+
+.dash-section-head a {
+    font-size: 0.85rem;
+    color: var(--primary);
+    text-decoration: none;
+}
+
+.dash-lifts {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.6rem;
+}
+
+.lift-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.lift-tile:hover,
+.lift-tile:focus-visible {
+    border-color: var(--primary);
+    outline: none;
+}
+
+.lift-name {
+    font-size: 0.85rem;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lift-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.4rem;
+}
+
+.lift-value {
+    font-size: 1.2rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.lift-value small {
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+.lift-change {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--success);
+}
+
+.lift-change.down { color: var(--warning); }
+
+.lift-spark {
+    width: 100%;
+    height: 36px;
+    color: var(--chart-volume);
+    margin: 0.2rem 0;
+}
+
+.lift-top {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.dash-footnote { margin-top: 0.6rem; }
+
+.dash-bottom {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 1rem;
+    align-items: start;
+}
+
+.dash-bottom.single { grid-template-columns: 1fr; }
+
+.dash-bottom .card { margin-bottom: 0; }
+
+/* 12-week grid: one column per week (Mon at top), filled column by column. */
+.week-grid {
+    display: grid;
+    grid-template-rows: repeat(7, auto);
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-template-columns: 1.1rem;
+    gap: 3px;
+    max-width: 380px;
+}
+
+.wg-label {
+    font-size: 0.65rem;
+    line-height: 1;
+    color: var(--text-muted);
+    align-self: center;
+}
+
+.wg-day {
+    display: block;
+    aspect-ratio: 1;
+    max-width: 100%;
+    border-radius: 3px;
+    background: var(--surface-2);
+}
+
+.wg-day.future { background: transparent; border: 1px dashed var(--border); }
+.wg-day.today { outline: 2px solid var(--primary); outline-offset: 1px; }
+a.wg-day:hover, a.wg-day:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+
+.dash-progress {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--surface-2);
+    margin: 0.5rem 0 0.25rem;
+    overflow: hidden;
+}
+
+.dash-progress span {
+    display: block;
+    height: 100%;
+    background: var(--primary);
+    border-radius: 3px;
+}
+
+@media (max-width: 760px) {
+    .dash-stats, .dash-lifts { grid-template-columns: repeat(2, 1fr); }
+    .dash-bottom { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 420px) {
+    .dash-next { grid-template-columns: 1fr; }
+    .dash-start { text-align: center; }
+}
