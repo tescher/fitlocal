@@ -66,7 +66,7 @@
     <div class="dash-stat">
         <div class="dash-stat-value">{{ streak.current }} <small>week{{ '' if streak.current == 1 else 's' }}</small></div>
         <div class="dash-stat-label">Week streak · {{ streak.target }} days a week</div>
-        <div class="dash-stat-note{{ ' good' if streak.current and streak.current >= streak.best }}">Best {{ streak.best }} week{{ '' if streak.best == 1 else 's' }}</div>
+        <div class="dash-stat-note{{ ' good' if streak.current and streak.current >= streak.best }}">Best: {{ streak.best }} week{{ '' if streak.best == 1 else 's' }}</div>
     </div>
     <div class="dash-stat">
         {% if workout_length %}
