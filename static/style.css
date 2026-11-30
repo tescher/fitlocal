@@ -508,14 +508,19 @@ tr:hover {
     color: var(--text);
 }
 
+/* All presets and Stop share one row; on phones they wrap to two rows of four (see @media below). */
 .timer-buttons {
     display: flex;
-    gap: 0.5rem;
+    gap: 0.4rem;
     justify-content: center;
 }
 
 .btn-timer {
-    padding: 0.5rem 1rem;
+    flex: 1 1 0;
+    max-width: 6rem;
+    min-width: 0;
+    white-space: nowrap;
+    padding: 0.5rem 0.25rem;
     border: 2px solid var(--primary);
     background: white;
     color: var(--primary);
@@ -531,6 +536,43 @@ tr:hover {
 .btn-timer:hover {
     background: var(--primary);
     color: white;
+}
+
+/* Clock at the end of each set row: starts the suggested rest for that set. */
+.log-table .rest-col {
+    width: 1%;
+    padding-left: 0;
+    padding-right: 0;
+    text-align: center;
+}
+
+.btn-set-rest {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 1px solid var(--border, #ddd);
+    border-radius: var(--radius);
+    background: white;
+    color: var(--primary);
+    cursor: pointer;
+}
+
+.btn-set-rest:hover,
+.btn-set-rest:focus-visible {
+    background: var(--primary);
+    color: white;
+}
+
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
 }
 
 .btn-timer-stop {
@@ -1125,8 +1167,33 @@ tr:hover {
         font-size: 0.9rem;
     }
 
+    /* Room for the rest clock column at phone width */
+    .log-table th,
+    .log-table td {
+        padding: 0.4rem 0.2rem;
+    }
+
+    .log-table input[type="number"],
+    .log-table input[type="text"] {
+        min-width: 50px;
+        padding: 0.5rem 0.35rem;
+    }
+
+    .btn-set-rest {
+        width: 34px;
+    }
+
     .timer-display {
         font-size: 1.5rem;
+    }
+
+    .timer-buttons {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+    }
+
+    .btn-timer {
+        max-width: none;
     }
 
     .mini-calendar {

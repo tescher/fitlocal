@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% block title %}FitLocal - Today's Workout{% endblock %}
 {% block content %}
+{# Clock at the end of each set row: starts the rest timer with the exercise's
+   suggested rest (phase_rest_seconds in app.py), shorter in a recovery phase. #}
+{% macro rest_clock(rest_seconds) %}<td class="rest-col"><button type="button" class="btn-set-rest" onclick="startSetRest(this)" data-rest-timer="{{ phase_rest_seconds(rest_seconds, None) }}" data-rest-timer-recovery="{{ phase_rest_seconds(rest_seconds, 'recovery') }}" aria-label="Start rest timer" title="Start rest timer"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9v4l2.5 2.5M9.5 2.5h5M12 2.5V5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></td>{% endmacro %}
 {# An exercise added during the workout (not in the plan). Rendered empty into
    #addedExerciseTemplate for the "+ Add Exercise" button, and with its saved
    sets when a paused workout is resumed. Same set-row fields as planned blocks. #}
@@ -24,6 +27,7 @@
                 <th class="superset-col" style="{{ '' if is_superset else 'display:none' }}">Reps B</th>
                 <th>RPE</th>
                 <th>Notes</th>
+                <th class="rest-col"><span class="visually-hidden">Rest</span></th>
             </tr>
         </thead>
         <tbody>
@@ -48,6 +52,7 @@
                     </select>
                 </td>
                 <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes or '' }}"></td>
+                {{ rest_clock(none) }}
             </tr>
             {% endfor %}
         </tbody>
@@ -111,6 +116,7 @@
         <button type="button" class="btn-timer" onclick="startRest(30)">0:30</button>
         <button type="button" class="btn-timer" onclick="startRest(45)">0:45</button>
         <button type="button" class="btn-timer" onclick="startRest(60)">1:00</button>
+        <button type="button" class="btn-timer" onclick="startRest(75)">1:15</button>
         <button type="button" class="btn-timer" onclick="startRest(90)">1:30</button>
         <button type="button" class="btn-timer" onclick="startRest(120)">2:00</button>
         <button type="button" class="btn-timer btn-timer-stop" onclick="stopRest()">Stop</button>
@@ -172,6 +178,7 @@
                     <th class="superset-col" style="{{ '' if is_superset else 'display:none' }}">Reps B</th>
                     <th>RPE</th>
                     <th>Notes</th>
+                    <th class="rest-col"><span class="visually-hidden">Rest</span></th>
                 </tr>
             </thead>
             <tbody>
@@ -198,6 +205,7 @@
                         </select>
                     </td>
                     <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes if rv and rv.notes else '' }}"></td>
+                    {{ rest_clock(exercise.rest_seconds) }}
                 </tr>
                 {% set perf = last_perf.get(exercise.exercise_name) %}
                 {% if perf and set_num in perf['sets'] %}
@@ -222,7 +230,7 @@
                 </tr>
                 {% if has_history %}
                 <tr id="hist_{{ row_id }}" class="hist-detail-row" style="display:none;">
-                    <td colspan="7">
+                    <td colspan="8">
                         <div class="hist-popup">
                             {% for entry in hist_ns.items %}
                             <div class="hist-row">
@@ -284,6 +292,7 @@
                     <th class="superset-col" style="{{ '' if is_superset else 'display:none' }}">Reps B</th>
                     <th>RPE</th>
                     <th>Notes</th>
+                    <th class="rest-col"><span class="visually-hidden">Rest</span></th>
                 </tr>
             </thead>
             <tbody>
@@ -310,6 +319,7 @@
                         </select>
                     </td>
                     <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes if rv and rv.notes else '' }}"></td>
+                    {{ rest_clock(exercise.rest_seconds) }}
                 </tr>
                 {% set perf = last_perf.get(exercise.exercise_name) %}
                 {% if perf and set_num in perf['sets'] %}
@@ -334,7 +344,7 @@
                 </tr>
                 {% if has_history %}
                 <tr id="hist_{{ row_id }}" class="hist-detail-row" style="display:none;">
-                    <td colspan="7">
+                    <td colspan="8">
                         <div class="hist-popup">
                             {% for entry in hist_ns.items %}
                             <div class="hist-row">
@@ -418,6 +428,7 @@
                     <th class="superset-col" style="{{ '' if is_superset else 'display:none' }}">Reps B</th>
                     <th>RPE</th>
                     <th>Notes</th>
+                    <th class="rest-col"><span class="visually-hidden">Rest</span></th>
                 </tr>
             </thead>
             <tbody>
@@ -444,6 +455,7 @@
                         </select>
                     </td>
                     <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes if rv and rv.notes else '' }}"></td>
+                    {{ rest_clock(exercise.rest_seconds) }}
                 </tr>
                 {% set perf = last_perf.get(exercise.exercise_name) %}
                 {% if perf and set_num in perf['sets'] %}
@@ -468,7 +480,7 @@
                 </tr>
                 {% if has_history %}
                 <tr id="hist_{{ row_id }}" class="hist-detail-row" style="display:none;">
-                    <td colspan="7">
+                    <td colspan="8">
                         <div class="hist-popup">
                             {% for entry in hist_ns.items %}
                             <div class="hist-row">
@@ -679,6 +691,17 @@ function startRest(seconds) {
     display.textContent = mins + ':' + secs;
 }
 
+// Clock at the end of a set row: the suggested rest for that exercise, the
+// shorter recovery value when the phase dropdown is on a recovery (deload) phase.
+const REST_TIMER = {{ {"recoveryPhases": recovery_phases} | tojson }};
+
+function startSetRest(btn) {
+    const phase = document.querySelector('select[name="phase_name"]');
+    const recovery = phase && REST_TIMER.recoveryPhases.indexOf(phase.value) !== -1;
+    const seconds = parseInt(recovery ? btn.dataset.restTimerRecovery : btn.dataset.restTimer, 10);
+    if (seconds > 0) startRest(seconds);
+}
+
 function stopRest() {
     if (restInterval) {
         clearInterval(restInterval);
@@ -751,7 +774,7 @@ function buildHistoryRows(exerciseName, setNum) {
                 '<span class="hist-vals">' + fmt(sv.weight, ' lbs') + ' × ' + (sv.reps || '—') + ' reps' +
                 (sv.rpe ? ' · RPE ' + sv.rpe : '') + '</span></div>';
         }).join('');
-        hdr.innerHTML = '<td colspan="5"><div class="hist-popup">' + inner + '</div></td>';
+        hdr.innerHTML = '<td colspan="6"><div class="hist-popup">' + inner + '</div></td>';
         rows.push(hdr);
     }
 
