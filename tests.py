@@ -3625,3 +3625,197 @@ class TestDarkMode:
                 if color_literal.search(line):
                     offenders.append(f"{name}:{n}: {line.strip()[:100]}")
         assert offenders == []
+
+
+# ---------------------------------------------------------------------------
+# Rest between sets, from the per-set clock (2026-11-30)
+# ---------------------------------------------------------------------------
+
+def _rest_session(application, profile_id, planned_workout_id, sets, delta_days=0, phase_name=None):
+    """Insert a completed session whose sets carry clock taps.
+    sets: (exercise, set_number, reps, rest_at) or (..., reps_b)."""
+    with application.app_context():
+        ws = WorkoutSession(user_id=profile_id, planned_workout_id=planned_workout_id,
+                            date=date.today() - timedelta(days=delta_days),
+                            status="completed", elapsed_seconds=3000, phase_name=phase_name)
+        db.session.add(ws)
+        db.session.flush()
+        for row in sets:
+            name, set_number, reps, rest_at = row[:4]
+            db.session.add(LoggedSet(session_id=ws.id, exercise_name=name, set_number=set_number,
+                                     weight_lbs=100.0, reps_completed=reps,
+                                     reps_b=row[4] if len(row) > 4 else None,
+                                     rest_started_s=rest_at))
+        db.session.commit()
+        return ws.id
+
+
+def _rest_stats(application, profile_id):
+    with application.app_context():
+        return flask_app.get_rest_stats(profile_id)
+
+
+class TestRestRecording:
+    """Tapping a set row's clock records when the set ended (seconds on the
+    workout timer). The dashboard averages the gaps between consecutive sets
+    of the same exercise, minus about 3 s per rep for the set itself."""
+
+    def test_every_clock_has_a_hidden_tap_field(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        assert html.count('name="rest_at"') == 7  # 6 set rows + the added-exercise template
+
+    def test_clock_records_the_workout_timer(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        body = html[html.index("function startSetRest"):]
+        body = body[:body.index("\n}\n")]
+        assert "rest_at" in body
+        assert "sessionStart" in body
+
+    def test_new_set_rows_start_without_a_tap(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        body = html[html.index("function addSet"):]
+        body = body[:body.index("\n}\n")]
+        assert "rest_at" in body
+
+    def test_taps_are_in_the_autosave_draft(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        start = html.index("setFields:")
+        assert "'rest_at'" in html[start:html.index("]", start)]
+
+    def test_log_saves_taps(self, client, application, profile, upper_body):
+        form = MultiDict([
+            ("planned_workout_id", str(upper_body)), ("overall_feeling", "4"), ("session_notes", ""),
+            ("exercise_name", "Bench Press"), ("set_number", "1"), ("weight", "135"), ("reps", "10"),
+            ("rpe", "7"), ("set_notes", ""), ("rest_at", "312"),
+            ("exercise_name", "Bench Press"), ("set_number", "2"), ("weight", "135"), ("reps", "9"),
+            ("rpe", "8"), ("set_notes", ""), ("rest_at", ""),
+            ("exercise_name", "Bench Press"), ("set_number", "3"), ("weight", "135"), ("reps", "8"),
+            ("rpe", "8"), ("set_notes", ""), ("rest_at", "abc"),
+        ])
+        client.post("/workout/log", data=form)
+        with application.app_context():
+            taps = [s.rest_started_s for s in LoggedSet.query.order_by(LoggedSet.set_number)]
+        assert taps == [312, None, None]
+
+    def test_resume_keeps_taps(self, client, application, profile, upper_body):
+        form = MultiDict([
+            ("planned_workout_id", str(upper_body)), ("overall_feeling", ""), ("session_notes", ""),
+            ("session_elapsed_seconds", "600"),
+            ("exercise_name", "Bench Press"), ("set_number", "1"), ("weight", "135"), ("reps", "10"),
+            ("rpe", "7"), ("set_notes", ""), ("rest_at", "245"),
+        ])
+        client.post("/workout/pause", data=form)
+        with application.app_context():
+            ws_id = WorkoutSession.query.one().id
+        html = client.get(f"/workout/resume/{ws_id}").data.decode()
+        assert 'name="rest_at" value="245"' in html
+
+    def test_startup_migration_adds_the_column(self):
+        assert "ALTER TABLE logged_set ADD COLUMN rest_started_s INTEGER" in _read("app.py")
+
+    def test_no_stats_until_three_workouts_have_taps(self, application, profile, upper_body):
+        for d in (1, 2):
+            _rest_session(application, profile, upper_body,
+                          [("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 250)], delta_days=d)
+        assert _rest_stats(application, profile) is None
+        _rest_session(application, profile, upper_body, [("Bench Press", 1, 10, 100)], delta_days=3)
+        _rest_session(application, profile, upper_body, [("Bench Press", 1, 10, None)], delta_days=4)
+        assert _rest_stats(application, profile) is None  # the untapped workout doesn't count
+        _rest_session(application, profile, upper_body,
+                      [("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 250)], delta_days=5)
+        stats = _rest_stats(application, profile)
+        assert stats["sessions"] == 4
+
+    def test_rest_is_the_gap_minus_three_seconds_per_rep(self, application, profile, upper_body):
+        for d in (1, 2, 3):
+            # gaps 150 s and 130 s; the later sets have 10 and 8 reps
+            _rest_session(application, profile, upper_body, [
+                ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 250), ("Bench Press", 3, 8, 380)],
+                delta_days=d)
+        stats = _rest_stats(application, profile)
+        assert stats["gaps"] == 6
+        assert stats["avg_gap"] == 140
+        assert stats["avg_rest"] == 113       # (120 + 106) / 2
+        assert stats["avg_planned"] == 90
+
+    def test_only_consecutive_sets_of_one_exercise_count(self, application, profile, upper_body):
+        for d in (1, 2, 3):
+            _rest_session(application, profile, upper_body, [
+                ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 220),  # 120 s gap counts
+                ("Pull-Ups", 1, 10, 400),                                   # moving on: not rest
+                ("Pull-Ups", 3, 10, 600),                                   # set 2 untapped: skipped
+            ], delta_days=d)
+        stats = _rest_stats(application, profile)
+        assert stats["gaps"] == 3
+        assert stats["avg_gap"] == 120
+
+    def test_interruptions_and_out_of_order_taps_are_dropped(self, application, profile, upper_body):
+        for d in (1, 2, 3):
+            _rest_session(application, profile, upper_body, [
+                ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 220),   # 90 s rest: kept
+                ("Bench Press", 3, 10, 700),                                 # 450 s rest: over 6 min
+                ("Pull-Ups", 1, 10, 900), ("Pull-Ups", 2, 10, 850),         # tapped out of order
+            ], delta_days=d)
+        stats = _rest_stats(application, profile)
+        assert stats["gaps"] == 3
+        assert stats["avg_rest"] == 90
+
+    def test_more_than_three_times_the_planned_rest_is_dropped(self, application, profile, upper_body):
+        for d in (1, 2, 3):
+            _rest_session(application, profile, upper_body, [
+                ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 230),   # 100 s rest: kept
+                ("Bench Press", 3, 10, 560),                                 # 300 s > 3 x 90: dropped
+            ], delta_days=d)
+        assert _rest_stats(application, profile)["gaps"] == 3
+
+    def test_sets_without_reps_are_dropped(self, application, profile, upper_body):
+        for d in (1, 2, 3):
+            _rest_session(application, profile, upper_body, [
+                ("Bench Press", 1, 10, 100), ("Bench Press", 2, None, 200), ("Bench Press", 3, 10, 300)],
+                delta_days=d)
+        assert _rest_stats(application, profile) is None or _rest_stats(application, profile)["gaps"] == 0
+
+    def test_superset_allowance_counts_both_exercises(self, application, profile, upper_body):
+        for d in (1, 2, 3):
+            _rest_session(application, profile, upper_body, [
+                ("Bench Press", 1, 10, 100, 10), ("Bench Press", 2, 10, 260, 10)], delta_days=d)
+        assert _rest_stats(application, profile)["avg_rest"] == 100   # 160 - 3 x 20
+
+    def test_recovery_phase_compares_with_the_shorter_rest(self, application, profile, phased_plan):
+        with application.app_context():
+            pw_id = PlannedWorkout.query.filter_by(workout_name="Upper Body").first().id
+        for d in (1, 2, 3):
+            _rest_session(application, profile, pw_id, [
+                ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 200)],
+                delta_days=d, phase_name="Recovery Week 1")
+        assert _rest_stats(application, profile)["avg_planned"] == 60
+
+    def test_uses_the_last_ten_tapped_workouts(self, application, profile, upper_body):
+        for d in range(1, 13):
+            gap = 130 if d <= 10 else 230
+            _rest_session(application, profile, upper_body, [
+                ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 100 + gap)], delta_days=d)
+        stats = _rest_stats(application, profile)
+        assert stats["sessions"] == 10
+        assert stats["avg_gap"] == 130
+
+    def test_other_users_and_paused_sessions_are_ignored(self, application, profile, upper_body):
+        for d in (1, 2, 3):
+            _rest_session(application, profile, upper_body, [
+                ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 220)], delta_days=d)
+        with application.app_context():
+            other = UserProfile(name="Other", age=30, sex="Female", fitness_level="Beginner", goals="x")
+            db.session.add(other)
+            db.session.commit()
+            other_id = other.id
+        for d in (1, 2, 3):
+            _rest_session(application, other_id, upper_body, [
+                ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 300)], delta_days=d)
+        paused = _rest_session(application, profile, upper_body, [
+            ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 300)])
+        with application.app_context():
+            db.session.get(WorkoutSession, paused).status = "paused"
+            db.session.commit()
+        stats = _rest_stats(application, profile)
+        assert stats["sessions"] == 3
+        assert stats["avg_gap"] == 120
