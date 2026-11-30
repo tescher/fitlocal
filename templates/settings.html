@@ -3,6 +3,19 @@
 {% block content %}
 <h1>Settings</h1>
 
+<div class="card">
+    <h2>Appearance</h2>
+    <p class="text-muted">Saved on this device, so the workout-room computer can differ from this one.</p>
+    <div class="theme-choice" role="radiogroup" aria-label="Theme">
+        <label><input type="radio" name="theme" value="system" onchange="setTheme(this.value)"> System</label>
+        <label><input type="radio" name="theme" value="light" onchange="setTheme(this.value)"> Light</label>
+        <label><input type="radio" name="theme" value="dark" onchange="setTheme(this.value)"> Dark</label>
+    </div>
+    <script>
+      document.querySelectorAll('input[name="theme"]').forEach(function (r) { r.checked = r.value === currentThemeSetting(); });
+    </script>
+</div>
+
 <div class="card" style="padding: 0; overflow: hidden;">
     <a href="{{ url_for('setup') }}" class="link-row">
         <strong>Edit Profile</strong>

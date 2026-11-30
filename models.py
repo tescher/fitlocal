@@ -148,6 +148,10 @@ class LoggedSet(db.Model):
     reps_b = db.Column(db.Integer, nullable=True)
     rpe = db.Column(db.Integer)
     notes = db.Column(db.Text)
+    # Seconds on the workout timer when this set's rest clock was tapped (the set
+    # had just ended); null when it wasn't tapped. get_rest_stats() in app.py
+    # averages the gaps between consecutive sets of an exercise.
+    rest_started_s = db.Column(db.Integer, nullable=True)
 
     exercise_library = db.relationship("ExerciseLibrary")
 

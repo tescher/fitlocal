@@ -2,8 +2,10 @@
 {% block title %}FitLocal - Today's Workout{% endblock %}
 {% block content %}
 {# Clock at the end of each set row: starts the rest timer with the exercise's
-   suggested rest (phase_rest_seconds in app.py), shorter in a recovery phase. #}
-{% macro rest_clock(rest_seconds) %}<td class="rest-col"><button type="button" class="btn-set-rest" onclick="startSetRest(this)" data-rest-timer="{{ phase_rest_seconds(rest_seconds, None) }}" data-rest-timer-recovery="{{ phase_rest_seconds(rest_seconds, 'recovery') }}" aria-label="Start rest timer" title="Start rest timer"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9v4l2.5 2.5M9.5 2.5h5M12 2.5V5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></td>{% endmacro %}
+   suggested rest (phase_rest_seconds in app.py), shorter in a recovery phase.
+   Tapping it also records the workout-timer second in rest_at (the set just
+   ended), which get_rest_stats() in app.py turns into average rest. #}
+{% macro rest_clock(rest_seconds, rv=none) %}{% set tap = rv.get('rest_at') if rv else none %}<td class="rest-col"><input type="hidden" name="rest_at" value="{{ tap if tap is not none else '' }}"><button type="button" class="btn-set-rest" onclick="startSetRest(this)" data-rest-timer="{{ phase_rest_seconds(rest_seconds, None) }}" data-rest-timer-recovery="{{ phase_rest_seconds(rest_seconds, 'recovery') }}" aria-label="Start rest timer" title="Start rest timer"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9v4l2.5 2.5M9.5 2.5h5M12 2.5V5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></td>{% endmacro %}
 {# An exercise added during the workout (not in the plan). Rendered empty into
    #addedExerciseTemplate for the "+ Add Exercise" button, and with its saved
    sets when a paused workout is resumed. Same set-row fields as planned blocks. #}
@@ -52,7 +54,7 @@
                     </select>
                 </td>
                 <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes or '' }}"></td>
-                {{ rest_clock(none) }}
+                {{ rest_clock(none, rv) }}
             </tr>
             {% endfor %}
         </tbody>
@@ -67,7 +69,7 @@
 <p class="text-muted mb-2">{{ workout.day_of_week }}</p>
 
 {% if incoming_general_note or incoming_specific_note %}
-<div class="card" style="border-left: 4px solid #FF9800; background: #fff8f0;">
+<div class="card" style="border-left: 4px solid var(--warning); background: var(--warning-bg);">
     {% if incoming_general_note %}
     <p class="mb-1"><strong>Notes from last workout:</strong> {{ incoming_general_note }}</p>
     {% endif %}
@@ -205,7 +207,7 @@
                         </select>
                     </td>
                     <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes if rv and rv.notes else '' }}"></td>
-                    {{ rest_clock(exercise.rest_seconds) }}
+                    {{ rest_clock(exercise.rest_seconds, rv) }}
                 </tr>
                 {% set perf = last_perf.get(exercise.exercise_name) %}
                 {% if perf and set_num in perf['sets'] %}
@@ -319,7 +321,7 @@
                         </select>
                     </td>
                     <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes if rv and rv.notes else '' }}"></td>
-                    {{ rest_clock(exercise.rest_seconds) }}
+                    {{ rest_clock(exercise.rest_seconds, rv) }}
                 </tr>
                 {% set perf = last_perf.get(exercise.exercise_name) %}
                 {% if perf and set_num in perf['sets'] %}
@@ -455,7 +457,7 @@
                         </select>
                     </td>
                     <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes if rv and rv.notes else '' }}"></td>
-                    {{ rest_clock(exercise.rest_seconds) }}
+                    {{ rest_clock(exercise.rest_seconds, rv) }}
                 </tr>
                 {% set perf = last_perf.get(exercise.exercise_name) %}
                 {% if perf and set_num in perf['sets'] %}
@@ -539,7 +541,7 @@
 
 <!-- Confirmation Modal -->
 <div id="confirmModal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.6); z-index:1000; align-items:center; justify-content:center;">
-    <div style="background:#fff; border-radius:12px; padding:2rem; max-width:420px; width:90%; text-align:center; box-shadow:0 8px 32px rgba(0,0,0,0.3);">
+    <div style="background:var(--surface); color:var(--text); border-radius:12px; padding:2rem; max-width:420px; width:90%; text-align:center; box-shadow:0 8px 32px rgba(0,0,0,0.3);">
         <h2 style="margin-top:0;" id="modalTitle">Log Workout?</h2>
         <p id="modalMessage">Are you ready to save this workout session?</p>
         <div style="display:flex; gap:0.75rem; justify-content:center; margin-top:1.5rem; flex-wrap:wrap;">
@@ -700,6 +702,13 @@ function startSetRest(btn) {
     const recovery = phase && REST_TIMER.recoveryPhases.indexOf(phase.value) !== -1;
     const seconds = parseInt(recovery ? btn.dataset.restTimerRecovery : btn.dataset.restTimer, 10);
     if (seconds > 0) startRest(seconds);
+    // Record when this set ended, on the workout timer (so pauses don't count).
+    // A second tap on the same row replaces the first.
+    const tap = btn.closest('td').querySelector('input[name="rest_at"]');
+    if (tap) {
+        tap.value = Math.max(0, Math.floor((Date.now() - sessionStart) / 1000));
+        tap.dispatchEvent(new Event('input', { bubbles: true }));  // autosave the draft
+    }
 }
 
 function stopRest() {
@@ -796,6 +805,8 @@ function addSet(btn) {
     newRow.querySelector('input[name="set_number"]').value = newSetNum;
     newRow.querySelectorAll('input[type="number"], input[type="text"]').forEach(inp => inp.value = '');
     newRow.querySelectorAll('select').forEach(sel => sel.selectedIndex = 0);
+    const tap = newRow.querySelector('input[name="rest_at"]');
+    if (tap) tap.value = '';
 
     // Insert after all history rows that belong to the last set
     let anchor = lastRowOfSet(lastDataRow);
@@ -1003,13 +1014,13 @@ function toggleSuperset(btn) {
 <style>
 .add-exercise { margin: 0.5rem 0 1.25rem; }
 .add-exercise-btn { width: 100%; padding: 0.85rem; font-size: 1.05rem; border-style: dashed; }
-.add-exercise-panel { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 1rem; display: grid; gap: 0.4rem; }
+.add-exercise-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; display: grid; gap: 0.4rem; }
 .add-exercise-panel[hidden], .add-exercise-btn[hidden] { display: none; }
 .add-exercise-panel input { font-size: 1.05rem; padding: 0.6rem; }
 .add-exercise-panel #addExerciseSets { max-width: 6rem; }
 .add-exercise-actions { display: flex; gap: 0.5rem; margin-top: 0.4rem; }
-.add-exercise-error { color: #c62828; margin: 0; }
-.added-tag { display: inline-block; background: #e3f2fd; color: #1565c0; border-radius: 4px; padding: 0 0.4rem; font-size: 0.8rem; font-weight: 600; margin-right: 0.3rem; }
+.add-exercise-error { color: var(--danger); margin: 0; }
+.added-tag { display: inline-block; background: var(--primary-chip); color: var(--primary-text); border-radius: 4px; padding: 0 0.4rem; font-size: 0.8rem; font-weight: 600; margin-right: 0.3rem; }
 .btn-superset {
     font-size: 0.75rem;
     padding: 0.25rem 0.6rem;
@@ -1022,7 +1033,7 @@ function toggleSuperset(btn) {
 }
 .btn-superset.superset-active {
     background: var(--primary);
-    color: #fff;
+    color: var(--on-accent);
     border-color: var(--primary);
 }
 </style>

@@ -199,6 +199,9 @@ with app.app_context():
             if "reps_b" not in ls_cols:
                 conn.execute(text("ALTER TABLE logged_set ADD COLUMN reps_b INTEGER"))
                 conn.commit()
+            if "rest_started_s" not in ls_cols:
+                conn.execute(text("ALTER TABLE logged_set ADD COLUMN rest_started_s INTEGER"))
+                conn.commit()
 
     db.create_all()
 
@@ -619,7 +622,8 @@ def _checkin_moment(profile, event, level):
         if "first_set" in flags:
             n = _workouts_this_week(profile.id) + 1
             candidates["first_set"] = (f"First set of the day is in ({this_set}). This is workout {n} "
-                                       f"this week; their streak is {profile.current_streak or 0}.")
+                                       f"this week; they're on a {_checkin_week_streak(profile)}-week streak "
+                                       f"of hitting their plan's days per week.")
     elif event_type == "long_rest":
         seconds = _number_or_none(event.get("seconds")) or 0
         prescribed = _number_or_none(event.get("prescribed_rest")) or DEFAULT_REST_SECONDS
@@ -1111,19 +1115,6 @@ def update_streak(profile):
     profile.last_workout_date = today
 
 
-def get_mini_calendar(user_id):
-    """Get last 7 days with workout completion status."""
-    today = date.today()
-    days = []
-    for i in range(6, -1, -1):
-        d = today - timedelta(days=i)
-        has_workout = WorkoutSession.query.filter_by(
-            user_id=user_id, date=d
-        ).first() is not None
-        days.append({"date": d, "completed": has_workout, "is_today": d == today})
-    return days
-
-
 PHASE_COLORS = [
     "#4CAF50", "#2196F3", "#FF9800", "#9C27B0",
     "#F44336", "#00BCD4", "#FF5722", "#607D8B",
@@ -1141,6 +1132,40 @@ def build_phase_color_map(active_plan):
     except Exception:
         phases = []
     return {name: PHASE_COLORS[i % len(PHASE_COLORS)] for i, name in enumerate(phases)}
+
+
+def _session_phase_colors(sessions):
+    """{session id: color} for completed sessions, each colored by its phase's
+    position (index) in the plan it belongs to, so colors survive plan
+    activation without polluting the legend. Used by both calendars."""
+    # Build per-plan phase-name → color map (keyed by plan_id) for all plans
+    # referenced by these sessions, resolved in one batch.
+    pw_ids = {s.planned_workout_id for s in sessions if s.planned_workout_id}
+    plan_id_by_pw: dict = {}
+    if pw_ids:
+        for pw in PlannedWorkout.query.filter(PlannedWorkout.id.in_(pw_ids)).all():
+            plan_id_by_pw[pw.id] = pw.plan_id
+
+    phase_colors_by_plan: dict = {}
+    plan_ids = set(plan_id_by_pw.values())
+    if plan_ids:
+        for plan in WorkoutPlan.query.filter(WorkoutPlan.id.in_(plan_ids)).all():
+            try:
+                phases = json.loads(plan.plan_json or "{}").get("phases", [])
+                phase_colors_by_plan[plan.id] = {
+                    p["phase_name"]: PHASE_COLORS[i % len(PHASE_COLORS)]
+                    for i, p in enumerate(phases)
+                    if p.get("phase_name")
+                }
+            except Exception:
+                phase_colors_by_plan[plan.id] = {}
+
+    colors = {}
+    for s in sessions:
+        plan_id = plan_id_by_pw.get(s.planned_workout_id)
+        plan_phases = phase_colors_by_plan.get(plan_id, {}) if plan_id else {}
+        colors[s.id] = plan_phases.get(s.phase_name, NO_PHASE_COLOR) if s.phase_name else NO_PHASE_COLOR
+    return colors
 
 
 def build_month_calendar(profile_id, year, month):
@@ -1163,39 +1188,14 @@ def build_month_calendar(profile_id, year, month):
         WorkoutSession.status == SESSION_STATUS_COMPLETED,
     ).order_by(WorkoutSession.date, WorkoutSession.id).all()
 
-    # Build per-plan phase-name → color map (keyed by plan_id) for all plans
-    # referenced by sessions in this month, resolved in one batch.
-    pw_ids = {s.planned_workout_id for s in sessions if s.planned_workout_id}
-    plan_id_by_pw: dict = {}
-    if pw_ids:
-        for pw in PlannedWorkout.query.filter(PlannedWorkout.id.in_(pw_ids)).all():
-            plan_id_by_pw[pw.id] = pw.plan_id
-
-    phase_colors_by_plan: dict = {}
-    plan_ids = set(plan_id_by_pw.values())
-    if plan_ids:
-        for plan in WorkoutPlan.query.filter(WorkoutPlan.id.in_(plan_ids)).all():
-            try:
-                phases = json.loads(plan.plan_json or "{}").get("phases", [])
-                phase_colors_by_plan[plan.id] = {
-                    p["phase_name"]: PHASE_COLORS[i % len(PHASE_COLORS)]
-                    for i, p in enumerate(phases)
-                    if p.get("phase_name")
-                }
-            except Exception:
-                phase_colors_by_plan[plan.id] = {}
-
-    # Group sessions by date, coloring each by its phase index within its own plan
+    colors = _session_phase_colors(sessions)
     sessions_by_date = {}
     for s in sessions:
-        plan_id = plan_id_by_pw.get(s.planned_workout_id)
-        plan_phases = phase_colors_by_plan.get(plan_id, {}) if plan_id else {}
-        color = plan_phases.get(s.phase_name, NO_PHASE_COLOR) if s.phase_name else NO_PHASE_COLOR
         sessions_by_date.setdefault(s.date, []).append({
             "id": s.id,
             "phase_name": s.phase_name,
             "workout_name": s.planned_workout.workout_name if s.planned_workout else None,
-            "color": color,
+            "color": colors[s.id],
         })
 
     # Build Sun-Sat grid (firstweekday=6 means Sunday)
@@ -1225,6 +1225,327 @@ def _prev_next_month(year, month):
     return prev_year, prev_month, next_year, next_month
 
 
+# ---------------------------------------------------------------------------
+# Dashboard stats
+# ---------------------------------------------------------------------------
+
+REST_STATS_SESSIONS = 10      # average over the last 10 workouts with clock taps
+REST_STATS_MIN_SESSIONS = 3   # show nothing until 3 workouts have taps
+REST_SECONDS_PER_REP = 3      # allowance for the set itself inside a tap-to-tap gap
+REST_MAX_SECONDS = 360        # longer than 6 min is an interruption, not rest
+REST_MAX_PLANNED_FACTOR = 3   # so is more than 3x the planned rest
+
+
+def _plan_phase_types(plan):
+    """{phase_name: phase_type} from a plan's plan_json."""
+    try:
+        phases = json.loads(plan.plan_json or "{}").get("phases") or []
+    except (ValueError, AttributeError):
+        return {}
+    return {p["phase_name"]: p.get("phase_type") for p in phases
+            if isinstance(p, dict) and p.get("phase_name")}
+
+
+def _checkin_week_streak(profile):
+    plan = get_active_plan(profile.id)
+    return get_week_streak(profile.id, (plan.days_per_week if plan else None) or 3)["current"]
+
+
+def get_rest_stats(user_id):
+    """Average rest between sets from the set-row clock taps, or None until
+    REST_STATS_MIN_SESSIONS completed workouts have taps.
+
+    A tap marks the end of a set, so the gap from set N's tap to set N+1's tap
+    (same exercise, consecutive set numbers, both with reps) is the rest plus
+    set N+1 itself; REST_SECONDS_PER_REP per rep logged (both exercises of a
+    superset) is taken off. Gaps that go backwards, or rests over
+    REST_MAX_SECONDS or REST_MAX_PLANNED_FACTOR x the planned rest, are dropped.
+    The planned rest is what the clock suggested: phase_rest_seconds() of the
+    exercise's rest for the session's phase.
+
+    Returns {avg_rest, avg_planned, avg_gap, gaps, sessions} in whole seconds.
+    """
+    tapped = (db.session.query(WorkoutSession.id)
+              .join(LoggedSet, LoggedSet.session_id == WorkoutSession.id)
+              .filter(WorkoutSession.user_id == user_id,
+                      WorkoutSession.status == SESSION_STATUS_COMPLETED,
+                      LoggedSet.rest_started_s.isnot(None))
+              .group_by(WorkoutSession.id)
+              .order_by(db.func.max(WorkoutSession.date).desc(), WorkoutSession.id.desc())
+              .limit(REST_STATS_SESSIONS).all())
+    session_ids = [row[0] for row in tapped]
+    if len(session_ids) < REST_STATS_MIN_SESSIONS:
+        return None
+
+    sessions = WorkoutSession.query.filter(WorkoutSession.id.in_(session_ids)).all()
+    phase_types_by_plan = {}
+    rests, planned, gaps = [], [], []
+    for ws in sessions:
+        planned_rest = {}
+        phase_type = None
+        if ws.planned_workout:
+            planned_rest = {pe.exercise_name: pe.rest_seconds for pe in
+                            PlannedExercise.query.filter_by(planned_workout_id=ws.planned_workout_id)}
+            plan = ws.planned_workout.plan
+            if plan is not None:
+                if plan.id not in phase_types_by_plan:
+                    phase_types_by_plan[plan.id] = _plan_phase_types(plan)
+                phase_type = phase_types_by_plan[plan.id].get(ws.phase_name)
+
+        by_exercise = {}
+        for ls in ws.logged_sets:
+            if ls.rest_started_s is not None and ls.reps_completed:
+                by_exercise.setdefault(ls.exercise_name, {})[ls.set_number] = ls
+        for name, sets in by_exercise.items():
+            suggested = phase_rest_seconds(planned_rest.get(name), phase_type)
+            for number, ls in sets.items():
+                nxt = sets.get(number + 1)
+                if nxt is None:
+                    continue
+                gap = nxt.rest_started_s - ls.rest_started_s
+                if gap <= 0:
+                    continue
+                work = REST_SECONDS_PER_REP * ((nxt.reps_completed or 0) + (nxt.reps_b or 0))
+                rest = max(0, gap - work)
+                if rest > REST_MAX_SECONDS or rest > REST_MAX_PLANNED_FACTOR * suggested:
+                    continue
+                gaps.append(gap)
+                rests.append(rest)
+                planned.append(suggested)
+
+    if not rests:
+        return None
+    return {
+        "avg_rest": int(round(sum(rests) / len(rests))),
+        "avg_planned": int(round(sum(planned) / len(planned))),
+        "avg_gap": int(round(sum(gaps) / len(gaps))),
+        "gaps": len(rests),
+        "sessions": len(session_ids),
+    }
+
+
+WEEK_GRID_WEEKS = 12       # dashboard consistency grid
+WORKOUT_LENGTH_SESSIONS = 10
+WORKOUT_MIN_SECONDS = 300  # shorter "workouts" are accidental logs or tests
+KEY_LIFTS = 4
+KEY_LIFT_SESSIONS = 12
+
+
+@app.template_filter("mmss")
+def mmss_filter(seconds):
+    """Whole seconds as m:ss, e.g. 113 -> 1:53."""
+    seconds = int(seconds or 0)
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def _week_monday(d):
+    return d - timedelta(days=d.weekday())
+
+
+def get_week_streak(user_id, target):
+    """Week streak for the dashboard: weeks (Mon-Sun) in a row with at least
+    `target` training days (the plan's days per week; several workouts on one
+    day count once). The week in progress adds to the streak once it's hit and
+    never breaks it. Returns {current, best, target, this_week}."""
+    target = max(1, int(target or 3))
+    rows = (db.session.query(WorkoutSession.date)
+            .filter(WorkoutSession.user_id == user_id,
+                    WorkoutSession.status == SESSION_STATUS_COMPLETED)
+            .distinct().all())
+    days_by_week = {}
+    for (d,) in rows:
+        if d:
+            monday = _week_monday(d)
+            days_by_week[monday] = days_by_week.get(monday, 0) + 1
+    this_monday = _week_monday(date.today())
+    result = {"current": 0, "best": 0, "target": target,
+              "this_week": days_by_week.get(this_monday, 0)}
+    if not days_by_week:
+        return result
+
+    def hit(monday):
+        return days_by_week.get(monday, 0) >= target
+
+    current = 0
+    monday = this_monday - timedelta(weeks=1)
+    while hit(monday):
+        current += 1
+        monday -= timedelta(weeks=1)
+    if hit(this_monday):
+        current += 1
+
+    best = run = 0
+    monday = min(days_by_week)
+    while monday <= this_monday:
+        run = run + 1 if hit(monday) else 0
+        best = max(best, run)
+        monday += timedelta(weeks=1)
+    result.update(current=current, best=max(best, current))
+    return result
+
+
+def get_workout_length_stats(user_id):
+    """Average length (workout timer, so pauses don't count) of the last
+    WORKOUT_LENGTH_SESSIONS completed workouts, skipping ones under
+    WORKOUT_MIN_SECONDS, and the change against the ten before (None with
+    fewer than 3 of those). Returns {avg_minutes, delta_minutes, count} or None."""
+    rows = (db.session.query(WorkoutSession.elapsed_seconds)
+            .filter(WorkoutSession.user_id == user_id,
+                    WorkoutSession.status == SESSION_STATUS_COMPLETED,
+                    WorkoutSession.elapsed_seconds >= WORKOUT_MIN_SECONDS)
+            .order_by(WorkoutSession.date.desc(), WorkoutSession.id.desc())
+            .limit(WORKOUT_LENGTH_SESSIONS * 2).all())
+    seconds = [r[0] for r in rows]
+    recent, before = seconds[:WORKOUT_LENGTH_SESSIONS], seconds[WORKOUT_LENGTH_SESSIONS:]
+    if not recent:
+        return None
+    avg = sum(recent) / len(recent) / 60
+    delta = None
+    if len(before) >= 3:
+        delta = int(round(avg - sum(before) / len(before) / 60))
+    return {"avg_minutes": int(round(avg)), "delta_minutes": delta, "count": len(recent)}
+
+
+def estimated_strength(weight, reps, rpe):
+    """Estimated one-rep max for a set: the Epley formula with reps in reserve
+    (10 - RPE) added to the reps, so an easier set at the same load scores
+    higher. A trend number for the dashboard, not a max to test. None for a
+    set without weight or reps."""
+    if not weight or weight <= 0 or not reps or reps <= 0:
+        return None
+    in_reserve = max(0, 10 - rpe) if rpe else 0
+    return weight * (1 + (reps + in_reserve) / 30.0)
+
+
+def _sparkline_points(values, width=100, height=32, pad=3):
+    """SVG polyline points for a small trend line (viewBox 0 0 width height)."""
+    if not values:
+        return ""
+    lo, hi = min(values), max(values)
+    span = (hi - lo) or 1
+    n = len(values)
+    points = []
+    for i, v in enumerate(values):
+        x = pad + (i * (width - 2 * pad) / (n - 1) if n > 1 else (width - 2 * pad) / 2)
+        y = height - pad - (v - lo) / span * (height - 2 * pad)
+        points.append(f"{x:.1f},{y:.1f}")
+    return " ".join(points)
+
+
+def _fmt_lbs(weight):
+    return f"{weight:g}"
+
+
+def get_key_lifts(user_id, plan):
+    """Strength trends for the dashboard: the plan's main exercises logged in
+    the most completed workouts (at least 2), up to KEY_LIFTS of them.
+
+    Each workout's value is its best estimated_strength() set, or for a
+    bodyweight exercise (no weight logged in the window) its best reps. Values
+    run oldest first over the last KEY_LIFT_SESSIONS workouts with the exercise.
+    """
+    if plan is None:
+        return []
+    names = []
+    for pe in (PlannedExercise.query.join(PlannedWorkout)
+               .filter(PlannedWorkout.plan_id == plan.id, PlannedExercise.exercise_type == "main")
+               .order_by(PlannedWorkout.order_index, PlannedExercise.order_index)):
+        if pe.exercise_name not in names:
+            names.append(pe.exercise_name)
+    if not names:
+        return []
+
+    counts = dict(db.session.query(LoggedSet.exercise_name, db.func.count(db.distinct(LoggedSet.session_id)))
+                  .join(WorkoutSession, WorkoutSession.id == LoggedSet.session_id)
+                  .filter(WorkoutSession.user_id == user_id,
+                          WorkoutSession.status == SESSION_STATUS_COMPLETED,
+                          LoggedSet.exercise_name.in_(names),
+                          LoggedSet.reps_completed > 0)
+                  .group_by(LoggedSet.exercise_name).all())
+    ranked = sorted((n for n in names if counts.get(n, 0) >= 2),
+                    key=lambda n: (-counts[n], names.index(n)))[:KEY_LIFTS]
+
+    lifts = []
+    for name in ranked:
+        sessions = (WorkoutSession.query.join(LoggedSet, LoggedSet.session_id == WorkoutSession.id)
+                    .filter(WorkoutSession.user_id == user_id,
+                            WorkoutSession.status == SESSION_STATUS_COMPLETED,
+                            LoggedSet.exercise_name == name, LoggedSet.reps_completed > 0)
+                    .order_by(WorkoutSession.date.desc(), WorkoutSession.id.desc())
+                    .distinct().limit(KEY_LIFT_SESSIONS).all())
+        sessions.reverse()
+        per_session = [[ls for ls in ws.logged_sets if ls.exercise_name == name and ls.reps_completed]
+                       for ws in sessions]
+        weighted = any(ls.weight_lbs and ls.weight_lbs > 0 for sets in per_session for ls in sets)
+        values, best_sets = [], []
+        for sets in per_session:
+            if weighted:
+                scored = [(estimated_strength(ls.weight_lbs, ls.reps_completed, ls.rpe), ls) for ls in sets]
+                scored = [x for x in scored if x[0] is not None]
+                if not scored:
+                    continue
+                value, best = max(scored, key=lambda x: x[0])
+                values.append(int(round(value)))
+            else:
+                best = max(sets, key=lambda ls: ls.reps_completed)
+                values.append(best.reps_completed)
+            best_sets.append(best)
+        if len(values) < 2:
+            continue
+        first, last, top = values[0], values[-1], best_sets[-1]
+        if weighted:
+            pct = int(round((last - first) / first * 100)) if first else 0
+            change = f"{pct:+d}%"
+            top_set = f"{_fmt_lbs(top.weight_lbs)} lb × {top.reps_completed}"
+            if top.rpe:
+                top_set += f" @ RPE {top.rpe}"
+        else:
+            change = f"{last - first:+d} reps"
+            top_set = f"best set {top.reps_completed} reps"
+        lifts.append({
+            "name": name, "kind": "weight" if weighted else "reps",
+            "unit": "lb" if weighted else "reps",
+            "values": values, "latest": last, "change": change,
+            "improving": last >= first, "top_set": top_set,
+            "points": _sparkline_points(values),
+        })
+    return lifts
+
+
+def get_week_grid(user_id, weeks=WEEK_GRID_WEEKS):
+    """The dashboard's consistency grid: the last `weeks` weeks (Mon-Sun, this
+    week last), each day with its first completed workout colored by phase.
+    Returns [{start, days: [{date, is_today, is_future, session}]}]."""
+    today = date.today()
+    first = _week_monday(today) - timedelta(weeks=weeks - 1)
+    sessions = (WorkoutSession.query
+                .filter(WorkoutSession.user_id == user_id,
+                        WorkoutSession.status == SESSION_STATUS_COMPLETED,
+                        WorkoutSession.date >= first,
+                        WorkoutSession.date <= first + timedelta(weeks=weeks, days=-1))
+                .order_by(WorkoutSession.date, WorkoutSession.id).all())
+    colors = _session_phase_colors(sessions)
+    by_date = {}
+    for s in sessions:
+        if s.date in by_date:
+            continue
+        name = s.planned_workout.workout_name if s.planned_workout else "Workout"
+        title = f"{s.date.strftime('%a %b')} {s.date.day} · {name}"
+        if s.phase_name:
+            title += f" · {s.phase_name}"
+        by_date[s.date] = {"id": s.id, "color": colors[s.id], "title": title}
+    grid = []
+    for w in range(weeks):
+        start = first + timedelta(weeks=w)
+        days = []
+        for i in range(7):
+            d = start + timedelta(days=i)
+            days.append({"date": d, "is_today": d == today, "is_future": d > today,
+                         "session": by_date.get(d)})
+        grid.append({"start": start, "days": days})
+    return grid
+
+
 @app.route("/")
 @login_required
 def index():
@@ -1239,68 +1560,49 @@ def index():
         db.session.commit()
 
     next_workout = get_next_workout(profile.id, active_plan) if active_plan else None
-
-    # Current phase and nutrition
     current_phase = get_current_phase(profile.id, active_plan) if active_plan else None
-
-    # Stats
-    today = date.today()
-    week_start = today - timedelta(days=today.weekday())
-
-    days_trained = WorkoutSession.query.filter(
-        WorkoutSession.user_id == profile.id,
-        WorkoutSession.date >= week_start,
-        WorkoutSession.status == SESSION_STATUS_COMPLETED
-    ).count()
+    paused_session = get_paused_session(profile.id)
+    plan_position = get_plan_position(profile.id, active_plan) if active_plan else None
 
     last_session = WorkoutSession.query.filter(
         WorkoutSession.user_id == profile.id,
         WorkoutSession.status == SESSION_STATUS_COMPLETED
-    ).order_by(
-        WorkoutSession.date.desc()
-    ).first()
-
-    mini_cal = get_mini_calendar(profile.id)
-
-    paused_session = get_paused_session(profile.id)
-    plan_position = get_plan_position(profile.id, active_plan) if active_plan else None
-
-    # Monthly calendar
-    cal_year = request.args.get("cal_year", today.year, type=int)
-    cal_month = request.args.get("cal_month", today.month, type=int)
-    phase_color_map = build_phase_color_map(active_plan)
-    cal_weeks = build_month_calendar(profile.id, cal_year, cal_month)
-    cal_month_name = cal_module.month_name[cal_month]
-    cal_prev_year, cal_prev_month, cal_next_year, cal_next_month = _prev_next_month(cal_year, cal_month)
+    ).order_by(WorkoutSession.date.desc(), WorkoutSession.id.desc()).first()
 
     next_workout_name = next_workout.workout_name if next_workout else None
     next_general_note, next_specific_note = (
         _get_next_workout_notes(profile.id, next_workout_name)
         if next_workout_name else (None, None)
     )
+    next_exercise_count = (
+        PlannedExercise.query.filter_by(planned_workout_id=next_workout.id).count()
+        if next_workout else 0
+    )
+
+    days_per_week = (active_plan.days_per_week if active_plan else None) or 3
+    week_grid = get_week_grid(profile.id)
+    this_week_days = [{"date": d["date"], "done": d["session"] is not None, "is_today": d["is_today"]}
+                      for d in week_grid[-1]["days"]]
 
     return render_template(
         "index.html",
         profile=profile,
         active_plan=active_plan,
         next_workout=next_workout,
-        days_trained=days_trained,
+        next_exercise_count=next_exercise_count,
         last_session=last_session,
         current_phase=current_phase,
-        mini_cal=mini_cal,
         paused_session=paused_session,
         plan_position=plan_position,
-        cal_weeks=cal_weeks,
-        cal_year=cal_year,
-        cal_month=cal_month,
-        cal_month_name=cal_month_name,
-        cal_prev_year=cal_prev_year,
-        cal_prev_month=cal_prev_month,
-        cal_next_year=cal_next_year,
-        cal_next_month=cal_next_month,
-        phase_color_map=phase_color_map,
         next_general_note=next_general_note,
         next_specific_note=next_specific_note,
+        streak=get_week_streak(profile.id, days_per_week),
+        workout_length=get_workout_length_stats(profile.id),
+        rest_stats=get_rest_stats(profile.id),
+        key_lifts=get_key_lifts(profile.id, active_plan),
+        week_grid=week_grid,
+        this_week_days=this_week_days,
+        phase_color_map=build_phase_color_map(active_plan),
     )
 
 
@@ -1758,11 +2060,26 @@ def _parse_logged_sets_from_form():
     return exercise_names, set_numbers, weights, reps, rpes, set_notes, weights_b, reps_b
 
 
+def _tap_seconds(value):
+    """A rest-clock tap from the form: whole seconds >= 0, or None."""
+    try:
+        seconds = int(float(value))
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds >= 0 else None
+
+
 def _build_logged_sets(session_id, exercise_names, set_numbers, weights, reps, rpes, set_notes,
-                       weights_b=None, reps_b=None, skip_empty=False):
-    """Create LoggedSet objects for the given session; returns list of LoggedSet instances."""
+                       weights_b=None, reps_b=None, skip_empty=False, rest_ats=None):
+    """Create LoggedSet objects for the given session; returns list of LoggedSet instances.
+
+    rest_ats holds each row's rest-clock tap (seconds on the workout timer). Every
+    set row posts one, so the list lines up with exercise_names; if it doesn't
+    (a page from before the field existed), the taps are ignored."""
     if not exercise_names:
         return []
+    if not rest_ats or len(rest_ats) != len(exercise_names):
+        rest_ats = [None] * len(exercise_names)
 
     unique_lower = list({n.lower() for n in exercise_names})
     lib_entries = ExerciseLibrary.query.filter(
@@ -1822,6 +2139,7 @@ def _build_logged_sets(session_id, exercise_names, set_numbers, weights, reps, r
             reps_b=reps_b_val,
             rpe=rpe_val,
             notes=set_notes[i] if i < len(set_notes) else "",
+            rest_started_s=_tap_seconds(rest_ats[i]),
         )
         logged_list.append(logged)
     return logged_list
@@ -2006,6 +2324,7 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
                 'notes': ls.notes or '',
                 'weight_b': ls.weight_b,
                 'reps_b': ls.reps_b,
+                'rest_at': ls.rest_started_s,
             }
         # Only show exercises that were present in the saved session — removals must not reappear
         warmup = [e for e in warmup if e.exercise_name in resume_data]
@@ -2094,7 +2413,8 @@ def workout_log():
     exercise_names, set_numbers, weights, reps, rpes, set_notes, weights_b, reps_b = _parse_logged_sets_from_form()
     for ls in _build_logged_sets(
             workout_session.id, exercise_names, set_numbers,
-            weights, reps, rpes, set_notes, weights_b, reps_b):
+            weights, reps, rpes, set_notes, weights_b, reps_b,
+            rest_ats=request.form.getlist("rest_at")):
         db.session.add(ls)
 
     workout_name = (
@@ -2135,7 +2455,8 @@ def workout_pause():
     exercise_names, set_numbers, weights, reps, rpes, set_notes, weights_b, reps_b = _parse_logged_sets_from_form()
     for ls in _build_logged_sets(
             workout_session.id, exercise_names, set_numbers,
-            weights, reps, rpes, set_notes, weights_b, reps_b):
+            weights, reps, rpes, set_notes, weights_b, reps_b,
+            rest_ats=request.form.getlist("rest_at")):
         db.session.add(ls)
 
     db.session.commit()
@@ -3105,6 +3426,7 @@ def calendar_view():
         today=today,
         profile=profile,
         phase_color_map=phase_color_map,
+        streak=get_week_streak(profile.id, (active_plan.days_per_week if active_plan else None) or 3),
     )
 
 
