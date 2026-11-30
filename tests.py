@@ -3487,3 +3487,53 @@ class TestBackgroundPlanGeneration:
         with application.app_context():
             assert AIJob.query.count() == 0
 
+
+
+class TestRestTimers:
+    """Timer buttons include 1:15, and each set row has a clock that starts the
+    suggested rest, shorter in a recovery (deload) phase (2026-11-30)."""
+
+    def test_timer_buttons_include_75_seconds_in_order(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        buttons = html[html.index('class="timer-buttons"'):]
+        buttons = buttons[:buttons.index("</div>")]
+        order = [buttons.index(f"startRest({s})") for s in (30, 45, 60, 75, 90, 120)]
+        assert order == sorted(order)
+        assert ">1:15<" in buttons
+        assert "stopRest()" in buttons
+
+    @pytest.mark.parametrize("rest, recovery", [
+        (90, 60), (120, 75), (60, 45), (75, 45), (45, 30), (30, 30), (15, 15),
+    ])
+    def test_recovery_phase_cuts_rest_by_a_third(self, rest, recovery):
+        assert flask_app.phase_rest_seconds(rest, "recovery") == recovery
+        assert flask_app.phase_rest_seconds(rest, "progressive") == rest
+        assert flask_app.phase_rest_seconds(rest, None) == rest
+
+    @pytest.mark.parametrize("rest", [None, 0])
+    def test_missing_rest_falls_back_to_90_seconds(self, rest):
+        assert flask_app.phase_rest_seconds(rest, "progressive") == 90
+        assert flask_app.phase_rest_seconds(rest, "recovery") == 60
+
+    def test_every_set_row_has_a_rest_clock(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        # Upper Body: 3 Bench Press + 3 Pull-Ups rows, plus one in the added-exercise template
+        assert html.count('class="btn-set-rest"') == 7
+        assert html.count('onclick="startSetRest(this)"') == 7
+        assert 'data-rest-timer="90" data-rest-timer-recovery="60"' in html
+
+    def test_added_exercise_uses_the_fallback_rest(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        template = html[html.index('id="addedExerciseTemplate"'):]
+        assert 'data-rest-timer="90" data-rest-timer-recovery="60"' in template[:template.index("</table>")]
+
+    def test_page_lists_recovery_phases_for_the_clock(self, client, profile, phased_plan):
+        html = client.get("/workout/today").data.decode()
+        start = html.index("const REST_TIMER = ")
+        config = json.loads(html[start + len("const REST_TIMER = "):html.index(";", start)])
+        assert config["recoveryPhases"] == ["Recovery Week 1"]
+        assert "function startSetRest" in html
+
+    def test_plan_without_phases_has_no_recovery_phases(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        assert 'const REST_TIMER = {"recoveryPhases": []};' in html

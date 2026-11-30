@@ -383,6 +383,21 @@ def _int_or_none(value):
         return None
 
 
+REST_FALLBACK_SECONDS = 90  # also what the trainer's long-rest check assumes
+
+
+@app.template_global()
+def phase_rest_seconds(rest_seconds, phase_type):
+    """Suggested rest for a set, started by the clock on each set row of
+    /workout/today. Uses the exercise's planned rest (90 s when it has none).
+    In a recovery (deload) phase the weights are light, so rest is cut by about
+    a third, rounded to 15 s, at least 30 s and never longer than planned."""
+    rest = int(rest_seconds or 0) or REST_FALLBACK_SECONDS
+    if phase_type != "recovery":
+        return rest
+    return min(rest, max(30, int(round(rest * 2 / 3 / 15.0)) * 15))
+
+
 def _trainer_phase(profile, planned_workout, phase_name=None):
     """The plan phase this workout belongs to, for the trainer prompt, or None
     when the plan has no phases.
@@ -1946,13 +1961,17 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
 
     # Phase list from plan_json; current phase as default selection
     plan_phases = []
+    recovery_phases = []
     current_phase_name = None
     if active_plan:
         try:
             plan_data = json.loads(active_plan.plan_json or "{}")
             plan_phases = [p.get("phase_name", "") for p in plan_data.get("phases", []) if p.get("phase_name")]
+            recovery_phases = [p["phase_name"] for p in plan_data.get("phases", [])
+                               if p.get("phase_name") and p.get("phase_type") == "recovery"]
         except Exception:
             plan_phases = []
+            recovery_phases = []
         phase_info = get_plan_position(profile.id, active_plan)
         if phase_info:
             current_phase_name = phase_info.get("phase_name")
@@ -2054,6 +2073,7 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
         session_notes=session_notes,
         superset_exercises=superset_exercises,
         plan_phases=plan_phases,
+        recovery_phases=recovery_phases,
         selected_phase_name=selected_phase_name,
         incoming_general_note=incoming_general_note,
         incoming_specific_note=incoming_specific_note,
