@@ -2090,12 +2090,29 @@ tr.hist-detail-row td {
 .lift-name {
     font-size: 0.85rem;
     font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    line-height: 1.3;
+}
+
+.lift-sub {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    line-height: 1.3;
+}
+
+.lift-axis {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.7rem;
+    color: var(--text-muted);
+}
+
+.lift-switch {
+    stroke: var(--chart-axis);
+    stroke-width: 1;
 }
 
 .lift-row {
+    flex-wrap: wrap;
     display: flex;
     justify-content: space-between;
     align-items: baseline;
