@@ -53,7 +53,7 @@
                     <th class="edit-only drag-col" style="display:none;width:24px;"></th>
                     <th>Exercise</th>
                     <th>Sets</th>
-                    <th>Reps <span style="font-weight:400;font-size:.75rem;color:#aaa;">(e.g. 8-12, 30s)</span></th>
+                    <th>Reps <span style="font-weight:400;font-size:.75rem;color:var(--text-muted);">(e.g. 8-12, 30s)</span></th>
                     <th>Rest</th>
                     <th>Notes</th>
                     <th class="edit-only superset-col" style="display:none;">Superset</th>
@@ -94,7 +94,7 @@
                     </td>
                     <td class="edit-only action-col" style="display:none;">
                         <div style="display:flex;gap:.25rem;">
-                            <button class="btn btn-sm" style="font-size:.75rem;padding:.2rem .5rem;background:#e74c3c;color:#fff;border:none;border-radius:4px;"
+                            <button class="btn btn-sm" style="font-size:.75rem;padding:.2rem .5rem;background:var(--danger);color:var(--on-accent);border:none;border-radius:4px;"
                                     onclick="markDelete(this,'{{ ex.id }}','{{ ex.exercise_name|e }}')">✕</button>
                         </div>
                     </td>
@@ -103,7 +103,7 @@
                     <td class="edit-only drag-col" style="display:none;"></td>
                     <td colspan="5" style="padding-top:0;padding-bottom:.5rem;">
                         {% if ex.form_cues %}
-                        <div class="view-val" style="font-size:.82rem;color:#666;font-style:italic;">
+                        <div class="view-val" style="font-size:.82rem;color:var(--text-muted);font-style:italic;">
                             Form cues: {{ ex.form_cues }}
                         </div>
                         {% endif %}
@@ -121,7 +121,7 @@
         <div class="add-ex-panel edit-only" style="display:none;margin-top:.5rem;">
             <button class="btn btn-sm btn-secondary" style="font-size:.8rem;"
                     onclick="toggleAddPanel(this)">+ Add Exercise</button>
-            <div class="add-ex-form" style="display:none;margin-top:.5rem;padding:.75rem;background:#f8f9fa;border-radius:6px;">
+            <div class="add-ex-form" style="display:none;margin-top:.5rem;padding:.75rem;background:var(--surface-2);border-radius:6px;">
                 <div style="display:flex;gap:.5rem;margin-bottom:.5rem;">
                     <button class="tab-btn active" onclick="switchTab(this,'search')">From Library</button>
                     <button class="tab-btn" onclick="switchTab(this,'new')">New Exercise</button>
@@ -130,8 +130,8 @@
                 <div class="tab-pane tab-search">
                     <input type="text" placeholder="Search exercises…" class="lib-search" oninput="filterLib(this)"
                            style="width:100%;margin-bottom:.4rem;">
-                    <div class="lib-results" style="max-height:160px;overflow-y:auto;border:1px solid #ddd;border-radius:4px;"></div>
-                    <div class="lib-selected" style="margin-top:.4rem;font-size:.85rem;color:#555;"></div>
+                    <div class="lib-results" style="max-height:160px;overflow-y:auto;border:1px solid var(--border);border-radius:4px;"></div>
+                    <div class="lib-selected" style="margin-top:.4rem;font-size:.85rem;color:var(--text-muted);"></div>
                     <input type="hidden" class="lib-selected-id">
                     <input type="hidden" class="lib-selected-name">
                 </div>
@@ -186,16 +186,16 @@
 
 <style>
 .plan-group { margin-bottom: .75rem; }
-.plan-group-label { font-size: .8rem; font-weight: 600; color: #888; text-transform: uppercase;
+.plan-group-label { font-size: .8rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase;
                     letter-spacing: .05em; margin-bottom: .25rem; }
-.inline-edit { font-size: .9rem; padding: .2rem .3rem; border: 1px solid #ccc; border-radius: 4px; }
-.tab-btn { background: none; border: 1px solid #ccc; border-radius: 4px; padding: .2rem .6rem;
+.inline-edit { font-size: .9rem; padding: .2rem .3rem; border: 1px solid var(--border); border-radius: 4px; }
+.tab-btn { background: none; color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: .2rem .6rem;
            font-size: .8rem; cursor: pointer; }
-.tab-btn.active { background: #3498db; color: #fff; border-color: #3498db; }
+.tab-btn.active { background: var(--primary); color: var(--on-accent); border-color: var(--primary); }
 .lib-result-item { padding: .3rem .5rem; cursor: pointer; font-size: .85rem; }
-.lib-result-item:hover, .lib-result-item.selected { background: #e8f4fc; }
-.drag-col { color: #aaa; font-size: 1.1rem; }
-tbody.drag-over { outline: 2px dashed #3498db; }
+.lib-result-item:hover, .lib-result-item.selected { background: var(--primary-soft); }
+.drag-col { color: var(--text-muted); font-size: 1.1rem; }
+tbody.drag-over { outline: 2px dashed var(--primary); }
 .btn-sm { padding: .25rem .6rem; font-size: .85rem; }
 </style>
 
@@ -253,7 +253,7 @@ function updateViewVals(pair) {
             if (!div || !div.classList.contains('view-val')) {
                 div = document.createElement('div');
                 div.className = 'view-val';
-                div.style.cssText = 'font-size:.82rem;color:#666;font-style:italic;';
+                div.style.cssText = 'font-size:.82rem;color:var(--text-muted);font-style:italic;';
                 inp.before(div);
             }
             div.textContent = inp.value ? 'Form cues: ' + inp.value : '';
@@ -352,7 +352,7 @@ function undoDelete(btn) {
     const name = pair.dataset.exName || pair.querySelector('tr:first-child td:nth-child(2)').textContent.trim();
     btn.closest('td').innerHTML =
         `<div style="display:flex;gap:.25rem;">
-            <button class="btn btn-sm" style="font-size:.75rem;padding:.2rem .5rem;background:#e74c3c;color:#fff;border:none;border-radius:4px;"
+            <button class="btn btn-sm" style="font-size:.75rem;padding:.2rem .5rem;background:var(--danger);color:var(--on-accent);border:none;border-radius:4px;"
                     onclick="markDelete(this,'${esc(exId)}','${esc(name)}')">✕</button>
          </div>`;
 }
@@ -431,7 +431,7 @@ function buildNewPair(name, groupType, sets, reps, rest, notes, formCues, ssDefa
             </td>
             <td class="edit-only action-col">
                 <div style="display:flex;gap:.25rem;">
-                    <button class="btn btn-sm" style="font-size:.75rem;padding:.2rem .5rem;background:#e74c3c;color:#fff;border:none;border-radius:4px;"
+                    <button class="btn btn-sm" style="font-size:.75rem;padding:.2rem .5rem;background:var(--danger);color:var(--on-accent);border:none;border-radius:4px;"
                             onclick="markDelete(this,'${esc(tempId)}','${esc(name)}')">✕</button>
                 </div>
             </td>
@@ -439,7 +439,7 @@ function buildNewPair(name, groupType, sets, reps, rest, notes, formCues, ssDefa
         <tr class="form-cues-row">
             <td class="edit-only drag-col"></td>
             <td colspan="5" style="padding-top:0;padding-bottom:.5rem;">
-                <div class="view-val" style="display:none;font-size:.82rem;color:#666;font-style:italic;">${formCues ? 'Form cues: '+esc2(formCues) : ''}</div>
+                <div class="view-val" style="display:none;font-size:.82rem;color:var(--text-muted);font-style:italic;">${formCues ? 'Form cues: '+esc2(formCues) : ''}</div>
                 <textarea class="edit-only inline-edit" style="width:100%;font-size:.85rem;min-height:3rem;resize:vertical;"
                           placeholder="Form cues (optional)" data-field="form_cues">${esc2(formCues)}</textarea>
             </td>
@@ -484,7 +484,7 @@ function filterLib(input) {
 function renderLibItems(container, data) {
     container.innerHTML = data.slice(0,80).map(e =>
         `<div class="lib-result-item" data-id="${e.id??''}" data-name="${esc2(e.name)}" onclick="selectLib(this)">
-            ${esc2(e.name)}${e.muscle_group ? ' <span style="color:#aaa;font-size:.8rem;">'+esc2(e.muscle_group)+'</span>' : ''}
+            ${esc2(e.name)}${e.muscle_group ? ' <span style="color:var(--text-muted);font-size:.8rem;">'+esc2(e.muscle_group)+'</span>' : ''}
          </div>`
     ).join('');
 }

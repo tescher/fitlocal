@@ -1,6 +1,6 @@
 <!-- Exercise History Modal (shared by workout_today.html and session_detail.html) -->
 <div id="exerciseHistoryModal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.6); z-index:1000; align-items:center; justify-content:center;">
-    <div style="background:#fff; border-radius:12px; padding:1.5rem; max-width:560px; width:92%; box-shadow:0 8px 32px rgba(0,0,0,0.3);">
+    <div style="background:var(--surface); color:var(--text); border-radius:12px; padding:1.5rem; max-width:560px; width:92%; box-shadow:0 8px 32px rgba(0,0,0,0.3);">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
             <h2 style="margin:0;" id="exerciseHistoryTitle">Exercise History</h2>
             <button type="button" class="btn btn-secondary" onclick="closeExerciseHistoryModal()">Close</button>
@@ -122,7 +122,7 @@ function drawExerciseChart(container, sessions) {
         el.setAttribute('y', y);
         el.setAttribute('text-anchor', anchor);
         el.setAttribute('font-size', '10');
-        el.setAttribute('fill', fill || '#64748b');
+        el.style.fill = fill || 'var(--chart-axis)';
         el.textContent = text;
         svg.appendChild(el);
     }
@@ -137,7 +137,7 @@ function drawExerciseChart(container, sessions) {
         line.setAttribute('x2', width - marginRight);
         line.setAttribute('y1', y);
         line.setAttribute('y2', y);
-        line.setAttribute('stroke', '#e2e8f0');
+        line.style.stroke = 'var(--chart-grid)';
         line.setAttribute('stroke-width', '1');
         svg.appendChild(line);
         addText(marginLeft - 8, y + 3, 'end', Math.round(v).toLocaleString());
@@ -160,48 +160,48 @@ function drawExerciseChart(container, sessions) {
         const path = document.createElementNS(svgNS, 'path');
         path.setAttribute('d', d);
         path.setAttribute('fill', 'none');
-        path.setAttribute('stroke', color);
+        path.style.stroke = color;
         path.setAttribute('stroke-width', '2');
         path.setAttribute('stroke-linejoin', 'round');
         path.setAttribute('stroke-linecap', 'round');
         svg.appendChild(path);
     }
 
-    addLine(sessions.map(function(s, i) { return [xFor(i), yForVol(s.volume)]; }), '#2563eb');
+    addLine(sessions.map(function(s, i) { return [xFor(i), yForVol(s.volume)]; }), 'var(--chart-volume)');
 
     // RPE line: break into segments around missing (null) values
     let seg = [];
     sessions.forEach(function(s, i) {
         if (s.avg_rpe === null) {
-            if (seg.length > 1) addLine(seg, '#d97706');
+            if (seg.length > 1) addLine(seg, 'var(--chart-rpe)');
             seg = [];
         } else {
             seg.push([xFor(i), yForRpe(s.avg_rpe)]);
         }
     });
-    if (seg.length > 1) addLine(seg, '#d97706');
+    if (seg.length > 1) addLine(seg, 'var(--chart-rpe)');
 
     function addDot(x, y, color) {
         const dot = document.createElementNS(svgNS, 'circle');
         dot.setAttribute('cx', x);
         dot.setAttribute('cy', y);
         dot.setAttribute('r', 4);
-        dot.setAttribute('fill', color);
-        dot.setAttribute('stroke', '#fff');
+        dot.style.fill = color;
+        dot.style.stroke = 'var(--surface)';
         dot.setAttribute('stroke-width', '2');
         svg.appendChild(dot);
     }
 
     sessions.forEach(function(s, i) {
-        addDot(xFor(i), yForVol(s.volume), '#2563eb');
-        if (s.avg_rpe !== null) addDot(xFor(i), yForRpe(s.avg_rpe), '#d97706');
+        addDot(xFor(i), yForVol(s.volume), 'var(--chart-volume)');
+        if (s.avg_rpe !== null) addDot(xFor(i), yForRpe(s.avg_rpe), 'var(--chart-rpe)');
     });
 
     // Hover crosshair + tooltip
     const crosshair = document.createElementNS(svgNS, 'line');
     crosshair.setAttribute('y1', marginTop);
     crosshair.setAttribute('y2', height - marginBottom);
-    crosshair.setAttribute('stroke', '#94a3b8');
+    crosshair.style.stroke = 'var(--chart-crosshair)';
     crosshair.setAttribute('stroke-width', '1');
     crosshair.style.display = 'none';
     svg.appendChild(crosshair);
@@ -238,8 +238,8 @@ function drawExerciseChart(container, sessions) {
             row.appendChild(lbl);
             tooltip.appendChild(row);
         }
-        addRow('#2563eb', Math.round(s.volume).toLocaleString() + ' lbs', 'total volume');
-        addRow('#d97706', s.avg_rpe === null ? 'n/a' : s.avg_rpe, 'avg RPE');
+        addRow('var(--chart-volume)', Math.round(s.volume).toLocaleString() + ' lbs', 'total volume');
+        addRow('var(--chart-rpe)', s.avg_rpe === null ? 'n/a' : s.avg_rpe, 'avg RPE');
 
         const pct = (xFor(i) / width) * 100;
         tooltip.style.left = pct + '%';
@@ -269,7 +269,7 @@ function drawExerciseChart(container, sessions) {
     // Legend
     const legend = document.createElement('div');
     legend.className = 'exercise-chart-legend';
-    [['Total Volume (lbs)', '#2563eb'], ['Avg RPE (1-10)', '#d97706']].forEach(function(item) {
+    [['Total Volume (lbs)', 'var(--chart-volume)'], ['Avg RPE (1-10)', 'var(--chart-rpe)']].forEach(function(item) {
         const entry = document.createElement('span');
         entry.className = 'exercise-chart-legend-item';
         const key = document.createElement('span');
