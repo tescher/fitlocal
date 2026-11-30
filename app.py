@@ -199,6 +199,9 @@ with app.app_context():
             if "reps_b" not in ls_cols:
                 conn.execute(text("ALTER TABLE logged_set ADD COLUMN reps_b INTEGER"))
                 conn.commit()
+            if "rest_started_s" not in ls_cols:
+                conn.execute(text("ALTER TABLE logged_set ADD COLUMN rest_started_s INTEGER"))
+                conn.commit()
 
     db.create_all()
 
@@ -1225,6 +1228,100 @@ def _prev_next_month(year, month):
     return prev_year, prev_month, next_year, next_month
 
 
+# ---------------------------------------------------------------------------
+# Dashboard stats
+# ---------------------------------------------------------------------------
+
+REST_STATS_SESSIONS = 10      # average over the last 10 workouts with clock taps
+REST_STATS_MIN_SESSIONS = 3   # show nothing until 3 workouts have taps
+REST_SECONDS_PER_REP = 3      # allowance for the set itself inside a tap-to-tap gap
+REST_MAX_SECONDS = 360        # longer than 6 min is an interruption, not rest
+REST_MAX_PLANNED_FACTOR = 3   # so is more than 3x the planned rest
+
+
+def _plan_phase_types(plan):
+    """{phase_name: phase_type} from a plan's plan_json."""
+    try:
+        phases = json.loads(plan.plan_json or "{}").get("phases") or []
+    except (ValueError, AttributeError):
+        return {}
+    return {p["phase_name"]: p.get("phase_type") for p in phases
+            if isinstance(p, dict) and p.get("phase_name")}
+
+
+def get_rest_stats(user_id):
+    """Average rest between sets from the set-row clock taps, or None until
+    REST_STATS_MIN_SESSIONS completed workouts have taps.
+
+    A tap marks the end of a set, so the gap from set N's tap to set N+1's tap
+    (same exercise, consecutive set numbers, both with reps) is the rest plus
+    set N+1 itself; REST_SECONDS_PER_REP per rep logged (both exercises of a
+    superset) is taken off. Gaps that go backwards, or rests over
+    REST_MAX_SECONDS or REST_MAX_PLANNED_FACTOR x the planned rest, are dropped.
+    The planned rest is what the clock suggested: phase_rest_seconds() of the
+    exercise's rest for the session's phase.
+
+    Returns {avg_rest, avg_planned, avg_gap, gaps, sessions} in whole seconds.
+    """
+    tapped = (db.session.query(WorkoutSession.id)
+              .join(LoggedSet, LoggedSet.session_id == WorkoutSession.id)
+              .filter(WorkoutSession.user_id == user_id,
+                      WorkoutSession.status == SESSION_STATUS_COMPLETED,
+                      LoggedSet.rest_started_s.isnot(None))
+              .group_by(WorkoutSession.id)
+              .order_by(db.func.max(WorkoutSession.date).desc(), WorkoutSession.id.desc())
+              .limit(REST_STATS_SESSIONS).all())
+    session_ids = [row[0] for row in tapped]
+    if len(session_ids) < REST_STATS_MIN_SESSIONS:
+        return None
+
+    sessions = WorkoutSession.query.filter(WorkoutSession.id.in_(session_ids)).all()
+    phase_types_by_plan = {}
+    rests, planned, gaps = [], [], []
+    for ws in sessions:
+        planned_rest = {}
+        phase_type = None
+        if ws.planned_workout:
+            planned_rest = {pe.exercise_name: pe.rest_seconds for pe in
+                            PlannedExercise.query.filter_by(planned_workout_id=ws.planned_workout_id)}
+            plan = ws.planned_workout.plan
+            if plan is not None:
+                if plan.id not in phase_types_by_plan:
+                    phase_types_by_plan[plan.id] = _plan_phase_types(plan)
+                phase_type = phase_types_by_plan[plan.id].get(ws.phase_name)
+
+        by_exercise = {}
+        for ls in ws.logged_sets:
+            if ls.rest_started_s is not None and ls.reps_completed:
+                by_exercise.setdefault(ls.exercise_name, {})[ls.set_number] = ls
+        for name, sets in by_exercise.items():
+            suggested = phase_rest_seconds(planned_rest.get(name), phase_type)
+            for number, ls in sets.items():
+                nxt = sets.get(number + 1)
+                if nxt is None:
+                    continue
+                gap = nxt.rest_started_s - ls.rest_started_s
+                if gap <= 0:
+                    continue
+                work = REST_SECONDS_PER_REP * ((nxt.reps_completed or 0) + (nxt.reps_b or 0))
+                rest = max(0, gap - work)
+                if rest > REST_MAX_SECONDS or rest > REST_MAX_PLANNED_FACTOR * suggested:
+                    continue
+                gaps.append(gap)
+                rests.append(rest)
+                planned.append(suggested)
+
+    if not rests:
+        return None
+    return {
+        "avg_rest": int(round(sum(rests) / len(rests))),
+        "avg_planned": int(round(sum(planned) / len(planned))),
+        "avg_gap": int(round(sum(gaps) / len(gaps))),
+        "gaps": len(rests),
+        "sessions": len(session_ids),
+    }
+
+
 @app.route("/")
 @login_required
 def index():
@@ -1758,11 +1855,26 @@ def _parse_logged_sets_from_form():
     return exercise_names, set_numbers, weights, reps, rpes, set_notes, weights_b, reps_b
 
 
+def _tap_seconds(value):
+    """A rest-clock tap from the form: whole seconds >= 0, or None."""
+    try:
+        seconds = int(float(value))
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds >= 0 else None
+
+
 def _build_logged_sets(session_id, exercise_names, set_numbers, weights, reps, rpes, set_notes,
-                       weights_b=None, reps_b=None, skip_empty=False):
-    """Create LoggedSet objects for the given session; returns list of LoggedSet instances."""
+                       weights_b=None, reps_b=None, skip_empty=False, rest_ats=None):
+    """Create LoggedSet objects for the given session; returns list of LoggedSet instances.
+
+    rest_ats holds each row's rest-clock tap (seconds on the workout timer). Every
+    set row posts one, so the list lines up with exercise_names; if it doesn't
+    (a page from before the field existed), the taps are ignored."""
     if not exercise_names:
         return []
+    if not rest_ats or len(rest_ats) != len(exercise_names):
+        rest_ats = [None] * len(exercise_names)
 
     unique_lower = list({n.lower() for n in exercise_names})
     lib_entries = ExerciseLibrary.query.filter(
@@ -1822,6 +1934,7 @@ def _build_logged_sets(session_id, exercise_names, set_numbers, weights, reps, r
             reps_b=reps_b_val,
             rpe=rpe_val,
             notes=set_notes[i] if i < len(set_notes) else "",
+            rest_started_s=_tap_seconds(rest_ats[i]),
         )
         logged_list.append(logged)
     return logged_list
@@ -2006,6 +2119,7 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
                 'notes': ls.notes or '',
                 'weight_b': ls.weight_b,
                 'reps_b': ls.reps_b,
+                'rest_at': ls.rest_started_s,
             }
         # Only show exercises that were present in the saved session — removals must not reappear
         warmup = [e for e in warmup if e.exercise_name in resume_data]
@@ -2094,7 +2208,8 @@ def workout_log():
     exercise_names, set_numbers, weights, reps, rpes, set_notes, weights_b, reps_b = _parse_logged_sets_from_form()
     for ls in _build_logged_sets(
             workout_session.id, exercise_names, set_numbers,
-            weights, reps, rpes, set_notes, weights_b, reps_b):
+            weights, reps, rpes, set_notes, weights_b, reps_b,
+            rest_ats=request.form.getlist("rest_at")):
         db.session.add(ls)
 
     workout_name = (
@@ -2135,7 +2250,8 @@ def workout_pause():
     exercise_names, set_numbers, weights, reps, rpes, set_notes, weights_b, reps_b = _parse_logged_sets_from_form()
     for ls in _build_logged_sets(
             workout_session.id, exercise_names, set_numbers,
-            weights, reps, rpes, set_notes, weights_b, reps_b):
+            weights, reps, rpes, set_notes, weights_b, reps_b,
+            rest_ats=request.form.getlist("rest_at")):
         db.session.add(ls)
 
     db.session.commit()

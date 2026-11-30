@@ -14,7 +14,7 @@ const WORKOUT_DRAFT = {
     resumeSessionId: {{ (resume_session_id or '') | string | tojson }},
     maxAgeMs: 12 * 60 * 60 * 1000,  // older drafts are from another day's workout
     fields: ['session_notes', 'notes_for_next_general', 'notes_for_next_workout'],
-    setFields: ['weight', 'reps', 'weight_b', 'reps_b', 'rpe', 'set_notes'],
+    setFields: ['weight', 'reps', 'weight_b', 'reps_b', 'rpe', 'set_notes', 'rest_at'],
 };
 
 function readWorkoutDraft() {

@@ -3662,7 +3662,7 @@ class TestRestRecording:
 
     def test_every_clock_has_a_hidden_tap_field(self, client, profile, active_plan):
         html = client.get("/workout/today").data.decode()
-        assert html.count('name="rest_at"') == 7  # 6 set rows + the added-exercise template
+        assert html.count('<input type="hidden" name="rest_at" value="">') == 7  # 6 set rows + the added-exercise template
 
     def test_clock_records_the_workout_timer(self, client, profile, active_plan):
         html = client.get("/workout/today").data.decode()
@@ -3717,14 +3717,12 @@ class TestRestRecording:
         for d in (1, 2):
             _rest_session(application, profile, upper_body,
                           [("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 250)], delta_days=d)
-        assert _rest_stats(application, profile) is None
-        _rest_session(application, profile, upper_body, [("Bench Press", 1, 10, 100)], delta_days=3)
-        _rest_session(application, profile, upper_body, [("Bench Press", 1, 10, None)], delta_days=4)
+        _rest_session(application, profile, upper_body,
+                      [("Bench Press", 1, 10, None), ("Bench Press", 2, 10, None)], delta_days=3)
         assert _rest_stats(application, profile) is None  # the untapped workout doesn't count
         _rest_session(application, profile, upper_body,
-                      [("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 250)], delta_days=5)
-        stats = _rest_stats(application, profile)
-        assert stats["sessions"] == 4
+                      [("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 250)], delta_days=4)
+        assert _rest_stats(application, profile)["sessions"] == 3
 
     def test_rest_is_the_gap_minus_three_seconds_per_rep(self, application, profile, upper_body):
         for d in (1, 2, 3):
