@@ -435,20 +435,6 @@ class TestDashboard:
         assert b"Next Up" in r.data
         assert b"Get Started" not in r.data
 
-    def test_week_start_calculation(self, application, profile):
-        """Regression: week_start must not use replace(day=day-1) which crashes on month boundary."""
-        with application.app_context():
-            from app import get_mini_calendar
-            p = UserProfile.query.get(profile)
-            # Just verify it doesn't raise
-            days = get_mini_calendar(p.id)
-            assert len(days) == 7
-            assert days[-1]["is_today"] is True
-
-
-# ---------------------------------------------------------------------------
-# Plan generation
-# ---------------------------------------------------------------------------
 
 class TestPlanGeneration:
     def test_generate_plan_page_loads(self, client, profile):
@@ -2681,32 +2667,6 @@ class TestMiscRoutes:
 # Mini calendar
 # ---------------------------------------------------------------------------
 
-class TestMiniCalendar:
-    def test_returns_7_days(self, application, profile):
-        with application.app_context():
-            from app import get_mini_calendar
-            days = get_mini_calendar(profile)
-            assert len(days) == 7
-
-    def test_today_is_last_entry(self, application, profile):
-        with application.app_context():
-            from app import get_mini_calendar
-            days = get_mini_calendar(profile)
-            assert days[-1]["is_today"] is True
-            assert days[-1]["date"] == date.today()
-
-    def test_completed_day_marked(self, application, profile, active_plan):
-        with application.app_context():
-            pw = PlannedWorkout.query.filter_by(day_of_week="Workout A").first()
-            pw_id = pw.id
-        log_session(application, profile, pw_id, [("Bench Press", 1)])
-        with application.app_context():
-            from app import get_mini_calendar
-            days = get_mini_calendar(profile)
-            today_entry = next(d for d in days if d["is_today"])
-            assert today_entry["completed"] is True
-
-
 # ---------------------------------------------------------------------------
 # Reactivating a previous plan
 # ---------------------------------------------------------------------------
@@ -3817,3 +3777,245 @@ class TestRestRecording:
         stats = _rest_stats(application, profile)
         assert stats["sessions"] == 3
         assert stats["avg_gap"] == 120
+
+
+# ---------------------------------------------------------------------------
+# Dashboard redesign (2026-11-30): week streak, workout length, rest, key lifts,
+# 12-week grid
+# ---------------------------------------------------------------------------
+
+def _monday(weeks_ago=0):
+    today = date.today()
+    return today - timedelta(days=today.weekday()) - timedelta(weeks=weeks_ago)
+
+
+def _dash_session(application, profile_id, day, planned_workout_id=None, elapsed=3000,
+                  status="completed", phase_name=None, sets=()):
+    """Insert a session on `day`. sets: (exercise, set_number, weight, reps, rpe)."""
+    with application.app_context():
+        ws = WorkoutSession(user_id=profile_id, planned_workout_id=planned_workout_id, date=day,
+                            status=status, elapsed_seconds=elapsed, phase_name=phase_name)
+        db.session.add(ws)
+        db.session.flush()
+        for name, number, weight, reps, rpe in sets:
+            db.session.add(LoggedSet(session_id=ws.id, exercise_name=name, set_number=number,
+                                     weight_lbs=weight, reps_completed=reps, rpe=rpe))
+        db.session.commit()
+        return ws.id
+
+
+def _full_week(application, profile_id, weeks_ago, days=(0, 2, 4)):
+    for d in days:
+        _dash_session(application, profile_id, _monday(weeks_ago) + timedelta(days=d))
+
+
+class TestWeekStreak:
+    """Weeks in a row hitting the plan's days per week. The week in progress
+    only adds to the streak once it's hit; it never breaks it."""
+
+    def _streak(self, application, profile_id, target=3):
+        with application.app_context():
+            return flask_app.get_week_streak(profile_id, target)
+
+    def test_no_workouts(self, application, profile):
+        s = self._streak(application, profile)
+        assert (s["current"], s["best"], s["this_week"], s["target"]) == (0, 0, 0, 3)
+
+    def test_past_full_weeks_count_and_this_week_does_not_break_it(self, application, profile):
+        for w in (1, 2, 3):
+            _full_week(application, profile, w)
+        _dash_session(application, profile, _monday())
+        s = self._streak(application, profile)
+        assert (s["current"], s["best"], s["this_week"]) == (3, 3, 1)
+
+    def test_hitting_this_week_adds_to_the_streak(self, application, profile):
+        for w in (0, 1, 2):
+            _full_week(application, profile, w, days=(0, 1, 2))
+        s = self._streak(application, profile)
+        assert (s["current"], s["best"]) == (3, 3)
+
+    def test_a_short_week_breaks_it_and_best_is_kept(self, application, profile):
+        for w in (6, 5, 4, 3):
+            _full_week(application, profile, w)
+        _full_week(application, profile, 2, days=(0, 2))   # 2 of 3
+        _full_week(application, profile, 1)
+        s = self._streak(application, profile)
+        assert (s["current"], s["best"]) == (1, 4)
+
+    def test_several_workouts_on_one_day_count_once(self, application, profile):
+        _full_week(application, profile, 1, days=(0, 0, 0, 2))
+        assert self._streak(application, profile)["current"] == 0
+
+    def test_a_break_resets_it(self, application, profile):
+        for w in (5, 4, 3):
+            _full_week(application, profile, w)
+        s = self._streak(application, profile)
+        assert (s["current"], s["best"]) == (0, 3)
+
+    def test_paused_workouts_dont_count(self, application, profile):
+        for d in (0, 2, 4):
+            _dash_session(application, profile, _monday(1) + timedelta(days=d), status="paused")
+        assert self._streak(application, profile)["current"] == 0
+
+    def test_target_comes_from_the_plan(self, application, profile):
+        _full_week(application, profile, 1, days=(0, 3))
+        assert self._streak(application, profile, target=2)["current"] == 1
+        assert self._streak(application, profile, target=3)["current"] == 0
+
+    def test_checkin_mentions_the_week_streak(self, client, application, profile, upper_body):
+        _full_week(application, profile, 1)
+        with patch("ai.get_client", return_value=_mock_chat_client("Let's go")):
+            _checkin(client, upper_body, _set_event(135, 10, flags=["first_set"]))
+        with application.app_context():
+            assert "1-week streak" in TrainerChatMessage.query.one().context
+
+
+class TestWorkoutLength:
+    def _stats(self, application, profile_id):
+        with application.app_context():
+            return flask_app.get_workout_length_stats(profile_id)
+
+    def test_none_without_timed_workouts(self, application, profile):
+        _dash_session(application, profile, date.today(), elapsed=0)
+        assert self._stats(application, profile) is None
+
+    def test_average_of_last_ten_in_minutes(self, application, profile):
+        for i in range(10):
+            _dash_session(application, profile, date.today() - timedelta(days=i), elapsed=(50 + i % 2 * 4) * 60)
+        s = self._stats(application, profile)
+        assert (s["avg_minutes"], s["count"], s["delta_minutes"]) == (52, 10, None)
+
+    def test_change_against_the_ten_before(self, application, profile):
+        for i in range(10):
+            _dash_session(application, profile, date.today() - timedelta(days=i), elapsed=52 * 60)
+        for i in range(10, 14):
+            _dash_session(application, profile, date.today() - timedelta(days=i), elapsed=48 * 60)
+        assert self._stats(application, profile)["delta_minutes"] == 4
+
+    def test_workouts_under_five_minutes_are_skipped(self, application, profile):
+        _dash_session(application, profile, date.today(), elapsed=40)
+        _dash_session(application, profile, date.today() - timedelta(days=1), elapsed=45 * 60)
+        assert self._stats(application, profile)["avg_minutes"] == 45
+
+
+class TestKeyLifts:
+    def test_estimated_strength(self):
+        assert flask_app.estimated_strength(100, 10, 7) == pytest.approx(143.33, abs=0.01)
+        assert flask_app.estimated_strength(100, 10, None) == pytest.approx(133.33, abs=0.01)
+        assert flask_app.estimated_strength(100, 0, 8) is None
+        assert flask_app.estimated_strength(None, 10, 8) is None
+
+    def _lifts(self, application, profile_id, plan_id):
+        with application.app_context():
+            return flask_app.get_key_lifts(profile_id, db.session.get(WorkoutPlan, plan_id))
+
+    def test_trend_per_lift_oldest_first(self, application, profile, active_plan, upper_body):
+        for i, w in enumerate((100, 105, 110)):
+            _dash_session(application, profile, date.today() - timedelta(days=10 - i), upper_body,
+                          sets=[("Bench Press", 1, w, 10, 7), ("Bench Press", 2, w - 10, 10, 8)])
+        lifts = self._lifts(application, profile, active_plan)
+        bench = lifts[0]
+        assert bench["name"] == "Bench Press" and bench["kind"] == "weight"
+        assert bench["values"] == [143, 150, 158]
+        assert bench["latest"] == 158 and bench["change"] == "+10%"
+        assert bench["top_set"] == "110 lb × 10 @ RPE 7"
+        assert "points" in bench
+
+    def test_bodyweight_lift_shows_best_reps(self, application, profile, active_plan, upper_body):
+        for i, reps in enumerate((5, 6, 8)):
+            _dash_session(application, profile, date.today() - timedelta(days=10 - i), upper_body,
+                          sets=[("Pull-Ups", 1, None, reps, 8), ("Pull-Ups", 2, None, reps - 1, 9)])
+        pull = self._lifts(application, profile, active_plan)[0]
+        assert pull["kind"] == "reps"
+        assert pull["values"] == [5, 6, 8]
+        assert pull["change"] == "+3 reps"
+        assert pull["top_set"] == "best set 8 reps"
+
+    def test_most_logged_first_and_needs_two_workouts(self, application, profile, active_plan, upper_body):
+        for i in range(3):
+            _dash_session(application, profile, date.today() - timedelta(days=10 - i), upper_body,
+                          sets=[("Pull-Ups", 1, None, 8, 8)] + ([("Bench Press", 1, 100, 10, 7)] if i else []))
+        _dash_session(application, profile, date.today(), upper_body, sets=[("Squats", 1, 135, 8, 8)])
+        names = [l["name"] for l in self._lifts(application, profile, active_plan)]
+        assert names == ["Pull-Ups", "Bench Press"]
+
+    def test_at_most_four_and_twelve_sessions(self, application, profile, active_plan, upper_body):
+        for i in range(14):
+            _dash_session(application, profile, date.today() - timedelta(days=20 - i), upper_body,
+                          sets=[("Bench Press", 1, 100 + i, 10, None)])
+        bench = self._lifts(application, profile, active_plan)[0]
+        assert len(bench["values"]) == 12
+        with application.app_context():
+            assert len(flask_app.get_key_lifts(profile, None)) == 0
+
+
+class TestWeekGrid:
+    def _grid(self, application, profile_id):
+        with application.app_context():
+            return flask_app.get_week_grid(profile_id)
+
+    def test_twelve_monday_first_weeks_ending_this_week(self, application, profile):
+        grid = self._grid(application, profile)
+        assert len(grid) == 12
+        assert all(len(w["days"]) == 7 for w in grid)
+        assert grid[-1]["days"][0]["date"] == _monday()
+        assert grid[0]["days"][0]["date"] == _monday(11)
+        today = [d for w in grid for d in w["days"] if d["is_today"]]
+        assert len(today) == 1 and today[0]["date"] == date.today()
+        assert all(d["is_future"] == (d["date"] > date.today()) for w in grid for d in w["days"])
+
+    def test_sessions_are_colored_by_phase(self, application, profile, phased_plan, upper_body):
+        ws_id = _dash_session(application, profile, _monday(1), upper_body, phase_name="Foundation")
+        _dash_session(application, profile, _monday(1) + timedelta(days=1), upper_body, status="paused")
+        cells = {d["date"]: d for w in self._grid(application, profile) for d in w["days"]}
+        cell = cells[_monday(1)]["session"]
+        assert cell["id"] == ws_id
+        assert cell["color"] == flask_app.PHASE_COLORS[0]
+        assert "Upper Body" in cell["title"] and "Foundation" in cell["title"]
+        assert cells[_monday(1) + timedelta(days=1)]["session"] is None
+
+
+class TestDashboardLayout:
+    def test_month_calendar_is_replaced_by_the_week_grid(self, client, profile, active_plan):
+        html = client.get("/").data.decode()
+        assert "month-calendar" not in html and "mini-calendar" not in html
+        assert 'id="weekGrid"' in html
+        assert html.count('class="wg-day') == 84
+        assert 'href="/calendar"' in html and "Full calendar" in html
+
+    def test_start_workout_comes_before_the_numbers(self, client, profile, active_plan):
+        html = client.get("/").data.decode()
+        assert html.index("Start Workout") < html.index('id="dashStats"')
+
+    def test_stat_tiles(self, client, application, profile, active_plan):
+        for w in (1, 2):
+            _full_week(application, profile, w)
+        html = client.get("/").data.decode()
+        stats = html[html.index('id="dashStats"'):]
+        assert "Week streak" in stats and "Best 2 weeks" in stats
+        assert "Avg workout" in stats and "50" in stats
+        assert "Last session" in stats
+        assert "Tap the clock after each set" in stats
+
+    def test_rest_tile_shows_the_average(self, client, application, profile, upper_body):
+        for d in (1, 2, 3):
+            _rest_session(application, profile, upper_body, [
+                ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 250), ("Bench Press", 3, 8, 380)],
+                delta_days=d)
+        stats = client.get("/").data.decode()
+        stats = stats[stats.index('id="dashStats"'):]
+        assert "1:53" in stats and "Plan 1:30" in stats
+
+    def test_key_lift_tiles_open_the_history_chart(self, client, application, profile, active_plan, upper_body):
+        for i in range(3):
+            _dash_session(application, profile, date.today() - timedelta(days=5 - i), upper_body,
+                          sets=[("Bench Press", 1, 100 + 5 * i, 10, 7)])
+        html = client.get("/").data.decode()
+        assert 'id="keyLifts"' in html
+        assert 'data-exercise-name="Bench Press"' in html
+        assert "openExerciseHistory(this.dataset.exerciseName)" in html
+        assert 'id="exerciseHistoryModal"' in html
+        assert "<polyline" in html
+
+    def test_no_key_lifts_without_history(self, client, profile, active_plan):
+        assert 'id="keyLifts"' not in client.get("/").data.decode()
