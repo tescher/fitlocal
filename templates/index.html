@@ -109,23 +109,27 @@
 {% if key_lifts %}
 <div class="card dash-section" id="keyLifts">
     <div class="dash-section-head">
-        <span class="dash-label">Key lifts · estimated strength</span>
+        <span class="dash-label">Key lifts</span>
         <a href="{{ url_for('history') }}">History</a>
     </div>
     <div class="dash-lifts">
         {% for lift in key_lifts %}
-        <button type="button" class="lift-tile" data-exercise-name="{{ lift.name }}" onclick="openExerciseHistory(this.dataset.exerciseName)" aria-label="{{ lift.name }}: {{ lift.latest }} {{ lift.unit }}, {{ lift.change }}. Open history chart">
+        <button type="button" class="lift-tile" data-exercise-name="{{ lift.name }}" onclick="openExerciseHistory(this.dataset.exerciseName)" aria-label="{{ lift.name }}: {{ lift.latest }} {{ lift.unit }}{% if lift.change %}, {{ lift.change }}{% endif %}. Open history chart">
             <span class="lift-name">{{ lift.name }}</span>
             <span class="lift-row">
                 <span class="lift-value">{{ lift.latest }} <small>{{ lift.unit }}</small></span>
-                <span class="lift-change{{ ' down' if not lift.improving }}">{{ lift.change }}</span>
+                {% if lift.change %}<span class="lift-change{{ ' down' if not lift.improving }}">{{ lift.change }}</span>{% endif %}
             </span>
+            {% if lift.points %}
             <svg class="lift-spark" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><polyline points="{{ lift.points }}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
+            {% else %}
+            <span class="lift-first">First workout · trend starts next time</span>
+            {% endif %}
             <span class="lift-top">{{ lift.top_set }}</span>
         </button>
         {% endfor %}
     </div>
-    <p class="text-muted dash-small dash-footnote">Best set of each of the last 12 workouts with that lift. Weight × reps, adjusted for RPE; bodyweight moves show best reps. Tap a lift for its full chart.</p>
+    <p class="text-muted dash-small dash-footnote">Each workout's signature lift. The number is the best set's estimated strength (weight × reps, adjusted for RPE) over its last 12 workouts; bodyweight moves show best reps. Tap a lift for its full chart.</p>
 </div>
 {% endif %}
 

@@ -1436,37 +1436,44 @@ def _fmt_lbs(weight):
     return f"{weight:g}"
 
 
+def _key_lift_candidates(plan):
+    """The plan's main exercises in key-lift order: first each workout's
+    signature lift (its first main exercise with 3+ sets, else its first main
+    exercise), in workout order; then the rest, taking each workout's next
+    exercise in turn."""
+    per_workout = []
+    for pw in PlannedWorkout.query.filter_by(plan_id=plan.id).order_by(PlannedWorkout.order_index):
+        mains = (PlannedExercise.query
+                 .filter_by(planned_workout_id=pw.id, exercise_type="main")
+                 .order_by(PlannedExercise.order_index, PlannedExercise.id).all())
+        if not mains:
+            continue
+        signature = next((pe for pe in mains if (pe.sets_prescribed or 0) >= 3), mains[0])
+        per_workout.append([signature] + [pe for pe in mains if pe is not signature])
+    names = []
+    for rank in range(max((len(w) for w in per_workout), default=0)):
+        for workout in per_workout:
+            if rank < len(workout) and workout[rank].exercise_name not in names:
+                names.append(workout[rank].exercise_name)
+    return names
+
+
 def get_key_lifts(user_id, plan):
-    """Strength trends for the dashboard: the plan's main exercises logged in
-    the most completed workouts (at least 2), up to KEY_LIFTS of them.
+    """Trends for the dashboard's key lifts: up to KEY_LIFTS of the plan's main
+    exercises in _key_lift_candidates() order (signature lifts first), skipping
+    ones never logged.
 
     Each workout's value is its best estimated_strength() set, or for a
     bodyweight exercise (no weight logged in the window) its best reps. Values
-    run oldest first over the last KEY_LIFT_SESSIONS workouts with the exercise.
+    run oldest first over the last KEY_LIFT_SESSIONS workouts with the
+    exercise; with one workout there is no trend yet (change None).
     """
     if plan is None:
         return []
-    names = []
-    for pe in (PlannedExercise.query.join(PlannedWorkout)
-               .filter(PlannedWorkout.plan_id == plan.id, PlannedExercise.exercise_type == "main")
-               .order_by(PlannedWorkout.order_index, PlannedExercise.order_index)):
-        if pe.exercise_name not in names:
-            names.append(pe.exercise_name)
-    if not names:
-        return []
-
-    counts = dict(db.session.query(LoggedSet.exercise_name, db.func.count(db.distinct(LoggedSet.session_id)))
-                  .join(WorkoutSession, WorkoutSession.id == LoggedSet.session_id)
-                  .filter(WorkoutSession.user_id == user_id,
-                          WorkoutSession.status == SESSION_STATUS_COMPLETED,
-                          LoggedSet.exercise_name.in_(names),
-                          LoggedSet.reps_completed > 0)
-                  .group_by(LoggedSet.exercise_name).all())
-    ranked = sorted((n for n in names if counts.get(n, 0) >= 2),
-                    key=lambda n: (-counts[n], names.index(n)))[:KEY_LIFTS]
-
     lifts = []
-    for name in ranked:
+    for name in _key_lift_candidates(plan):
+        if len(lifts) == KEY_LIFTS:
+            break
         sessions = (WorkoutSession.query.join(LoggedSet, LoggedSet.session_id == WorkoutSession.id)
                     .filter(WorkoutSession.user_id == user_id,
                             WorkoutSession.status == SESSION_STATUS_COMPLETED,
@@ -1490,24 +1497,27 @@ def get_key_lifts(user_id, plan):
                 best = max(sets, key=lambda ls: ls.reps_completed)
                 values.append(best.reps_completed)
             best_sets.append(best)
-        if len(values) < 2:
+        if not values:
             continue
         first, last, top = values[0], values[-1], best_sets[-1]
+        change = None
+        if len(values) > 1:
+            if weighted:
+                change = f"{int(round((last - first) / first * 100)) if first else 0:+d}%"
+            else:
+                change = f"{last - first:+d} reps"
         if weighted:
-            pct = int(round((last - first) / first * 100)) if first else 0
-            change = f"{pct:+d}%"
             top_set = f"{_fmt_lbs(top.weight_lbs)} lb × {top.reps_completed}"
             if top.rpe:
                 top_set += f" @ RPE {top.rpe}"
         else:
-            change = f"{last - first:+d} reps"
             top_set = f"best set {top.reps_completed} reps"
         lifts.append({
             "name": name, "kind": "weight" if weighted else "reps",
             "unit": "lb" if weighted else "reps",
             "values": values, "latest": last, "change": change,
             "improving": last >= first, "top_set": top_set,
-            "points": _sparkline_points(values),
+            "points": _sparkline_points(values) if len(values) > 1 else "",
         })
     return lifts
 
