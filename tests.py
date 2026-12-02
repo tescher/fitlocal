@@ -4513,3 +4513,54 @@ class TestRecentPRs:
         stats = client.get("/").data.decode()
         stats = stats[stats.index('id="dashStats"'):]
         assert "Avg rest between sets · 1 workout<" in stats
+
+
+class TestRestTrendChart:
+    """The average-rest tile draws each workout's average rest over the last
+    12 workouts with clock taps, with the planned rest as a dashed line (Tim,
+    2026-12-02)."""
+
+    def _sessions(self, application, profile, upper_body, n, gap=160):
+        for d in range(n):
+            # 10-rep sets: rest = gap - 30
+            _rest_session(application, profile, upper_body, [
+                ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 100 + gap + d)], delta_days=n - d)
+
+    def test_one_point_per_workout_oldest_first(self, application, profile, upper_body):
+        self._sessions(application, profile, upper_body, 3)
+        trend = _rest_stats(application, profile)["trend"]
+        assert [t["rest"] for t in trend] == [130, 131, 132]
+        assert all(t["planned"] == 90 for t in trend)
+        assert trend[0]["date"] < trend[-1]["date"]
+
+    def test_covers_the_last_12_workouts(self, application, profile, upper_body):
+        self._sessions(application, profile, upper_body, 14)
+        stats = _rest_stats(application, profile)
+        assert len(stats["trend"]) == 12 and stats["sessions"] == 12
+        assert stats["trend"][-1]["rest"] == 130 + 13
+
+    def test_workout_without_usable_gaps_is_skipped(self, application, profile, upper_body):
+        self._sessions(application, profile, upper_body, 2)
+        _rest_session(application, profile, upper_body, [("Bench Press", 1, 10, 100)], delta_days=0)
+        assert len(_rest_stats(application, profile)["trend"]) == 2
+
+    def test_rest_and_plan_lines_share_one_scale(self, application, profile, upper_body):
+        self._sessions(application, profile, upper_body, 3)
+        stats = _rest_stats(application, profile)
+        rest_y = [float(p.split(",")[1]) for p in stats["points"].split()]
+        plan_y = [float(p.split(",")[1]) for p in stats["plan_points"].split()]
+        assert len(rest_y) == len(plan_y) == 3
+        assert max(rest_y) < min(plan_y)   # rest (130 s+) sits above plan (90 s): smaller y
+
+    def test_tile_draws_the_chart(self, client, application, profile, upper_body):
+        self._sessions(application, profile, upper_body, 3)
+        html = client.get("/").data.decode()
+        stats = html[html.index('id="dashStats"'):]
+        tile = stats[stats.index('id="restTrend"') - 200:]
+        tile = tile[:tile.index("</svg>")]
+        assert 'class="rest-spark"' in tile
+        assert 'class="rest-line"' in tile and 'class="rest-plan-line"' in tile
+        assert "Last 3 workouts" in stats
+
+    def test_tile_without_taps_has_no_chart(self, client, profile, active_plan):
+        assert 'id="restTrend"' not in client.get("/").data.decode()
