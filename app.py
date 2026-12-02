@@ -1351,7 +1351,7 @@ def _prev_next_month(year, month):
 # ---------------------------------------------------------------------------
 
 REST_STATS_SESSIONS = 10      # average over the last 10 workouts with clock taps
-REST_STATS_MIN_SESSIONS = 3   # show nothing until 3 workouts have taps
+REST_STATS_MIN_SESSIONS = 1   # show from the first workout with taps (Tim, 2026-12-02)
 REST_SECONDS_PER_REP = 3      # allowance for the set itself inside a tap-to-tap gap
 REST_MAX_SECONDS = 360        # longer than 6 min is an interruption, not rest
 REST_MAX_PLANNED_FACTOR = 3   # so is more than 3x the planned rest
@@ -1370,6 +1370,51 @@ def _plan_phase_types(plan):
 def _checkin_week_streak(profile):
     plan = get_active_plan(profile.id)
     return get_week_streak(profile.id, (plan.days_per_week if plan else None) or 3)["current"]
+
+
+PR_WINDOW_DAYS = 30
+
+
+def get_recent_prs(user_id, days=PR_WINDOW_DAYS):
+    """Personal records in the last `days` days, for the dashboard tile.
+
+    Walks every completed workout oldest first, keeping each exercise
+    family's best (exercise_family(), so renamed variants share history): the
+    heaviest weight and the most reps at it, or the most reps for bodyweight.
+    A workout counts one record per exercise whose best set beats everything
+    before it; a first time is not a record. Warm-up and cool-down exercises
+    are left out.
+
+    Returns {"count", "latest": {"name", "weight", "reps", "date"} or None}.
+    """
+    since = date.today() - timedelta(days=days)
+    sessions = (WorkoutSession.query
+                .filter(WorkoutSession.user_id == user_id,
+                        WorkoutSession.status == SESSION_STATUS_COMPLETED)
+                .order_by(WorkoutSession.date, WorkoutSession.id).all())
+    best = {}    # (family, weighted) -> (weight, reps)
+    count, latest = 0, None
+    for ws in sessions:
+        types = _exercise_type_map(ws) if ws.planned_workout_id else {}
+        top = {}
+        for ls in ws.logged_sets:
+            if not ls.reps_completed or ls.reps_completed <= 0:
+                continue
+            if types.get(ls.exercise_name) in ("warmup", "cooldown"):
+                continue
+            weight = ls.weight_lbs or 0
+            key = (exercise_family(ls.exercise_name), bool(weight))
+            if key not in top or (weight, ls.reps_completed) > top[key][:2]:
+                top[key] = (weight, ls.reps_completed, ls.exercise_name)
+        for key, (weight, reps, name) in top.items():
+            prior = best.get(key)
+            if prior is None or (weight, reps) > prior:
+                best[key] = (weight, reps)
+                if prior is not None and ws.date >= since:
+                    count += 1
+                    short = re.sub(r"\s*\([^)]*\)", "", name).strip() or name
+                    latest = {"name": short, "weight": weight or None, "reps": reps, "date": ws.date}
+    return {"count": count, "latest": latest}
 
 
 def get_rest_stats(user_id):
@@ -1800,11 +1845,6 @@ def index():
     paused_session = get_paused_session(profile.id)
     plan_position = get_plan_position(profile.id, active_plan) if active_plan else None
 
-    last_session = WorkoutSession.query.filter(
-        WorkoutSession.user_id == profile.id,
-        WorkoutSession.status == SESSION_STATUS_COMPLETED
-    ).order_by(WorkoutSession.date.desc(), WorkoutSession.id.desc()).first()
-
     next_workout_name = next_workout.workout_name if next_workout else None
     next_general_note, next_specific_note = (
         _get_next_workout_notes(profile.id, next_workout_name)
@@ -1827,7 +1867,7 @@ def index():
         active_plan=active_plan,
         next_workout=next_workout,
         next_exercise_count=next_exercise_count,
-        last_session=last_session,
+        recent_prs=get_recent_prs(profile.id),
         current_phase=current_phase,
         paused_session=paused_session,
         plan_position=plan_position,

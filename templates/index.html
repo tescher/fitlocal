@@ -85,7 +85,7 @@
         {% if rest_stats %}
         {% set rest_diff = rest_stats.avg_rest - rest_stats.avg_planned %}
         <div class="dash-stat-value" title="Set to set: {{ rest_stats.avg_gap | mmss }} including the set itself">{{ rest_stats.avg_rest | mmss }}</div>
-        <div class="dash-stat-label">Avg rest between sets</div>
+        <div class="dash-stat-label">Avg rest between sets · {{ rest_stats.sessions }} workout{{ '' if rest_stats.sessions == 1 else 's' }}</div>
         <div class="dash-stat-note{{ ' warn' if rest_diff > 15 }}">Plan {{ rest_stats.avg_planned | mmss }} · {% if rest_diff > 5 %}{{ rest_diff }} s long{% elif rest_diff < -5 %}{{ -rest_diff }} s short{% else %}on plan{% endif %}</div>
         {% else %}
         <div class="dash-stat-value">—</div>
@@ -94,14 +94,13 @@
         {% endif %}
     </div>
     <div class="dash-stat">
-        {% if last_session %}
-        <div class="dash-stat-value">{{ last_session.date.strftime('%a') }}</div>
-        <div class="dash-stat-label">Last session · {{ last_session.date.strftime('%b') }} {{ last_session.date.day }}</div>
-        <div class="dash-stat-note">{{ last_session.planned_workout.workout_name if last_session.planned_workout else 'Workout' }}{% if last_session.overall_feeling %} · felt {{ last_session.overall_feeling }}/5{% endif %}</div>
+        {% set pr = recent_prs.latest %}
+        <div class="dash-stat-value">{{ recent_prs.count }}</div>
+        <div class="dash-stat-label">PRs · last 30 days</div>
+        {% if pr %}
+        <div class="dash-stat-note">Latest: {{ pr.name }} {% if pr.weight %}{{ '%g' % pr.weight }} lbs × {{ pr.reps }}{% else %}{{ pr.reps }} reps{% endif %} · {{ pr.date.strftime('%b') }} {{ pr.date.day }}</div>
         {% else %}
-        <div class="dash-stat-value">—</div>
-        <div class="dash-stat-label">Last session</div>
-        <div class="dash-stat-note">No workouts logged yet</div>
+        <div class="dash-stat-note">No new bests yet. They show here as you beat them.</div>
         {% endif %}
     </div>
 </div>
