@@ -3792,7 +3792,7 @@ class TestRestTransitions:
 
         def block(name):
             start = html.index(f'data-exercise-name="{name}"')
-            return html[html.rindex("<div", 0, start):start]
+            return html[html.rindex("<div", 0, start):html.index(">", start)]
 
         def clock(name):
             b = html[html.index(f'data-exercise-name="{name}"'):]

@@ -5,7 +5,7 @@
    suggested rest (phase_rest_seconds in app.py), shorter in a recovery phase.
    Tapping it also records the workout-timer second in rest_at (the set just
    ended), which get_rest_stats() in app.py turns into average rest. #}
-{% macro rest_clock(rests, rv=none) %}{% set tap = rv.get('rest_at') if rv else none %}<td class="rest-col"><input type="hidden" name="rest_at" value="{{ tap if tap is not none else '' }}"><button type="button" class="btn-set-rest" onclick="startSetRest(this)" data-rest-timer="{{ phase_rest_seconds(rests.rest, None) }}" data-rest-timer-recovery="{{ phase_rest_seconds(rests.rest, 'recovery') }}" data-rest-superset="{{ phase_rest_seconds(rests.superset, None) }}" data-rest-superset-recovery="{{ phase_rest_seconds(rests.superset, 'recovery') }}" aria-label="Start rest timer" title="Start rest timer"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9v4l2.5 2.5M9.5 2.5h5M12 2.5V5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></td>{% endmacro %}
+{% macro rest_clock(rests, rv=none) %}{% set tap = rv.get('rest_at') if rv else none %}<td class="rest-col"><input type="hidden" name="rest_at" value="{{ tap if tap is not none else '' }}"><button type="button" class="btn-set-rest" onclick="startSetRest(this)" data-rest-timer="{{ phase_rest_seconds(rests.rest, None) }}" data-rest-timer-recovery="{{ phase_rest_seconds(rests.rest, 'recovery') }}" data-rest-round="{{ phase_rest_seconds(rests.round, None) }}" data-rest-round-recovery="{{ phase_rest_seconds(rests.round, 'recovery') }}" data-rest-final="{{ phase_rest_seconds(rests.final, None) }}" data-rest-final-recovery="{{ phase_rest_seconds(rests.final, 'recovery') }}" aria-label="Start rest timer" title="Start rest timer"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9v4l2.5 2.5M9.5 2.5h5M12 2.5V5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></td>{% endmacro %}
 {# An exercise added during the workout (not in the plan). Rendered empty into
    #addedExerciseTemplate for the "+ Add Exercise" button, and with its saved
    sets when a paused workout is resumed. Same set-row fields as planned blocks. #}
@@ -146,7 +146,7 @@
     <div class="section-header warmup-header">Warm-Up</div>
     {% for exercise in warmup_exercises %}
     {% set is_superset = exercise.exercise_name in superset_exercises %}
-    <div class="exercise-block warmup-block {{ 'superset-default' if exercise.is_superset_default else '' }}" data-superset-active="{{ 'true' if is_superset else 'false' }}" data-exercise-name="{{ exercise.exercise_name }}" data-rest-seconds="{{ exercise.rest_seconds or '' }}">
+    <div class="exercise-block warmup-block {{ 'superset-default' if exercise.is_superset_default else '' }}" data-superset-active="{{ 'true' if is_superset else 'false' }}" data-exercise-name="{{ exercise.exercise_name }}"{% if rest_suggestions[exercise.exercise_name].group %} data-superset-group="{{ rest_suggestions[exercise.exercise_name].group }}"{% endif %} data-rest-seconds="{{ exercise.rest_seconds or '' }}">
         <div style="display:flex; justify-content:space-between; align-items:center;">
             <h3 style="margin:0;">{{ exercise.exercise_name }}
                 <button type="button" class="btn-info-icon" aria-label="View history for {{ exercise.exercise_name }}" data-exercise-name="{{ exercise.exercise_name }}" onclick="openExerciseHistory(this.dataset.exerciseName)">&#9432;</button>
@@ -260,7 +260,7 @@
     <div class="section-header main-header">Main Workout</div>
     {% for exercise in main_exercises %}
     {% set is_superset = exercise.exercise_name in superset_exercises %}
-    <div class="exercise-block {{ 'superset-default' if exercise.is_superset_default else '' }}" data-superset-active="{{ 'true' if is_superset else 'false' }}" data-exercise-name="{{ exercise.exercise_name }}" data-rest-seconds="{{ exercise.rest_seconds or '' }}">
+    <div class="exercise-block {{ 'superset-default' if exercise.is_superset_default else '' }}" data-superset-active="{{ 'true' if is_superset else 'false' }}" data-exercise-name="{{ exercise.exercise_name }}"{% if rest_suggestions[exercise.exercise_name].group %} data-superset-group="{{ rest_suggestions[exercise.exercise_name].group }}"{% endif %} data-rest-seconds="{{ exercise.rest_seconds or '' }}">
         <div style="display:flex; justify-content:space-between; align-items:center;">
             <h3 style="margin:0;">{{ exercise.exercise_name }}
                 <button type="button" class="btn-info-icon" aria-label="View history for {{ exercise.exercise_name }}" data-exercise-name="{{ exercise.exercise_name }}" onclick="openExerciseHistory(this.dataset.exerciseName)">&#9432;</button>
@@ -396,7 +396,7 @@
     <div class="section-header cooldown-header">Cool-Down</div>
     {% for exercise in cooldown_exercises %}
     {% set is_superset = exercise.exercise_name in superset_exercises %}
-    <div class="exercise-block cooldown-block {{ 'superset-default' if exercise.is_superset_default else '' }}" data-superset-active="{{ 'true' if is_superset else 'false' }}" data-exercise-name="{{ exercise.exercise_name }}" data-rest-seconds="{{ exercise.rest_seconds or '' }}">
+    <div class="exercise-block cooldown-block {{ 'superset-default' if exercise.is_superset_default else '' }}" data-superset-active="{{ 'true' if is_superset else 'false' }}" data-exercise-name="{{ exercise.exercise_name }}"{% if rest_suggestions[exercise.exercise_name].group %} data-superset-group="{{ rest_suggestions[exercise.exercise_name].group }}"{% endif %} data-rest-seconds="{{ exercise.rest_seconds or '' }}">
         <div style="display:flex; justify-content:space-between; align-items:center;">
             <h3 style="margin:0;">{{ exercise.exercise_name }}
                 <button type="button" class="btn-info-icon" aria-label="View history for {{ exercise.exercise_name }}" data-exercise-name="{{ exercise.exercise_name }}" onclick="openExerciseHistory(this.dataset.exerciseName)">&#9432;</button>
@@ -697,19 +697,39 @@ function startRest(seconds) {
 // shorter recovery value when the phase dropdown is on a recovery (deload) phase.
 const REST_TIMER = {{ {"recoveryPhases": recovery_phases} | tojson }};
 
-// What a set row's clock starts: the superset value while the block's Superset
-// toggle is on (toggleSuperset() flips the hidden checkbox), the shorter
-// recovery value in a recovery phase. See planned_rests() in app.py. The
-// trainer's long-rest check uses it too.
+// What a set row's clock starts (see planned_rests() in app.py). In a superset
+// (a pair written in the plan, data-superset-group, or a block toggled to
+// Superset, which toggleSuperset() marks on its hidden checkbox) the clock
+// looks at the rows when tapped, so "+ Add Set" rows count:
+//   another exercise of the pair still has this set   -> 15 s changeover
+//   the pair has another round                        -> data-rest-round
+//   this was the pair's last set                      -> data-rest-final
+// Recovery phases use the shorter *-recovery values. The trainer's long-rest
+// check uses it too.
+const TRANSITION_REST_SECONDS = {{ transition_rest_seconds }};
+
 function clockRestSeconds(btn) {
     const phase = document.querySelector('select[name="phase_name"]');
     const recovery = phase && REST_TIMER.recoveryPhases.indexOf(phase.value) !== -1;
-    const block = btn.closest('.exercise-block');
-    const box = block && block.querySelector('.superset-checkbox');
-    const superset = !!(box && box.checked);
     const d = btn.dataset;
-    return parseInt(superset ? (recovery ? d.restSupersetRecovery : d.restSuperset)
-                             : (recovery ? d.restTimerRecovery : d.restTimer), 10);
+    const pick = function(name) { return parseInt(d[name + (recovery ? 'Recovery' : '')], 10); };
+    const block = btn.closest('.exercise-block');
+    if (!block) return pick('restTimer');
+    const group = block.dataset.supersetGroup;
+    const box = block.querySelector('.superset-checkbox');
+    if (!group && !(box && box.checked)) return pick('restTimer');
+    const members = group
+        ? Array.from(document.querySelectorAll('#workoutForm .exercise-block'))
+              .filter(function(b) { return b.dataset.supersetGroup === group; })
+        : [block];
+    const setRows = function(b) {
+        return Array.from(b.querySelectorAll('.btn-set-rest')).map(function(c) { return c.closest('tr'); });
+    };
+    const index = setRows(block).indexOf(btn.closest('tr'));
+    const later = members.slice(members.indexOf(block) + 1);
+    if (later.some(function(b) { return setRows(b).length > index; })) return TRANSITION_REST_SECONDS;
+    if (members.some(function(b) { return setRows(b).length > index + 1; })) return pick('restRound');
+    return pick('restFinal');
 }
 
 function startSetRest(btn) {

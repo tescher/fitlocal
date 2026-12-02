@@ -481,6 +481,7 @@ const COACH_CHECKIN = {
     level: {{ trainer_settings.chattiness | tojson }},
     lastSetAt: null,       // ms timestamp of the last logged set
     lastBlock: null,       // .exercise-block of the last logged set
+    lastRow: null,         // its set row, whose clock gives the expected rest
     longRestSent: false,   // one long-rest nudge per rest
     idleSent: false,
     halfwaySent: false,
@@ -561,6 +562,7 @@ function analyzeCoachSet(row) {
     row.dataset.coachLogged = '1';
     COACH_CHECKIN.lastSetAt = Date.now();
     COACH_CHECKIN.lastBlock = block;
+    COACH_CHECKIN.lastRow = row;
     COACH_CHECKIN.longRestSent = false;
     sendCoachCheckin(Object.assign({
         type: 'set_logged',
@@ -587,7 +589,7 @@ function checkCoachTimers() {
     const now = Date.now();
     if (COACH_CHECKIN.lastSetAt) {
         if (COACH_CHECKIN.longRestSent || coachAllRows().every(coachRowDone)) return;
-        const clock = COACH_CHECKIN.lastBlock.querySelector('.btn-set-rest');
+        const clock = COACH_CHECKIN.lastRow && COACH_CHECKIN.lastRow.querySelector('.btn-set-rest');
         const rest = (clock && typeof clockRestSeconds === 'function' && clockRestSeconds(clock)) || 90;
         const elapsed = (now - COACH_CHECKIN.lastSetAt) / 1000;
         if (elapsed >= Math.max(rest * config.long_rest_factor, rest + 60)) {

@@ -433,57 +433,63 @@ def rest_from_text(text):
 
 
 def planned_rests(exercises):
-    """{exercise name: {"rest": s, "superset": s}}: what each set row's clock
-    starts, before the recovery-phase cut, with the Superset toggle off and on.
+    """What each exercise's set-row clocks start, before the recovery-phase cut:
+    {name: {"rest", "group", "round", "final"}}.
 
-    - Warm-up and cool-down: a 15 s transition unless the notes give a rest.
-    - Superset: 15 s from one exercise to the next. After the last exercise of
-      a pair (labelled A1/A2 in the notes, a "go straight into" first half, a
-      combined "SUPERSET:" block, or any block toggled to Superset), the rest
-      written in the notes of either half ("Rest 75 s after the pair"), else 15 s.
-    - Other main exercises: the planned rest_seconds (90 s when none)."""
+    - "rest": the clock of an exercise that is not in a superset. Warm-up and
+      cool-down: a 15 s transition unless the notes give a rest. Main: the
+      planned rest_seconds (90 s when none).
+    - "group": the superset letter shared by a pair written in the plan's notes
+      (A1/A2, B1/B2, ...; or an unlabelled "go straight into" with the next
+      exercise), else None.
+    - "round" / "final" (Tim, 2026-12-02: "Set A1 - 15s - B1 - 15s - A2 - 15s -
+      B2 - Plan rest"): within a superset every changeover is 15 s, also between
+      rounds ("round"); after the pair's last set the clock uses the plan rest
+      ("final": the last exercise's rest_seconds, else its partner's, else 90 s).
+      A rest in either exercise's notes ("Rest 75 s after the pair") is used for
+      both instead. An exercise toggled to Superset on the page is a superset of
+      one: its rounds are its set rows.
+    The page's clockRestSeconds() picks transition, round or final per set row
+    when the clock is tapped, so rows added with "+ Add Set" count."""
     texts = {e.exercise_name: rest_from_text(e.notes) for e in exercises}
-    labels = {}
+    groups = {}
     for e in exercises:
         m = _SUPERSET_LABEL.match(e.notes or "")
         if m:
-            labels[e.exercise_name] = (m.group(1), int(m.group(2)))
-    group_last = {}
-    for letter, number in labels.values():
-        group_last[letter] = max(number, group_last.get(letter, 0))
-
-    def pair_rest(letter):
-        for name, (other_letter, _) in labels.items():
-            if other_letter == letter and texts[name]:
-                return texts[name][0]
-        return None
+            groups.setdefault(m.group(1), []).append(e)
+    groups = {k: v for k, v in groups.items() if len(v) > 1}
+    grouped = {e.exercise_name for members in groups.values() for e in members}
+    for i, e in enumerate(exercises[:-1]):
+        nxt = exercises[i + 1]
+        if (e.exercise_name not in grouped and nxt.exercise_name not in grouped
+                and re.search(r"go straight into|immediately followed by", e.notes or "", re.I)):
+            groups[f"pair{i + 1}"] = [e, nxt]
+            grouped.update((e.exercise_name, nxt.exercise_name))
 
     rests = {}
     for e in exercises:
         text = texts[e.exercise_name]
-        label = labels.get(e.exercise_name)
-        straight_on = re.search(r"go straight into|immediately followed by", e.notes or "", re.I)
-        if label and label[1] < group_last[label[0]]:
-            superset = TRANSITION_REST_SECONDS            # on to the next exercise of the pair
-        elif label:
-            superset = pair_rest(label[0]) or TRANSITION_REST_SECONDS
-        elif straight_on and not (text and text[1]):
-            superset = TRANSITION_REST_SECONDS
-        else:
-            superset = (text[0] if text else None) or TRANSITION_REST_SECONDS
-
-        in_pair = bool(label or straight_on or e.exercise_name.upper().startswith("SUPERSET"))
-        if in_pair:
-            rest = superset
-        elif e.exercise_type in ("warmup", "cooldown"):
+        if e.exercise_type in ("warmup", "cooldown"):
             rest = text[0] if text else TRANSITION_REST_SECONDS
         else:
             rest = int(e.rest_seconds or 0) or REST_FALLBACK_SECONDS
-        rests[e.exercise_name] = {"rest": rest, "superset": superset}
+        rests[e.exercise_name] = {"rest": rest, "group": None,
+                                  "round": text[0] if text else TRANSITION_REST_SECONDS,
+                                  "final": text[0] if text else rest}
+
+    for key, members in groups.items():
+        written = next((texts[e.exercise_name][0] for e in members if texts[e.exercise_name]), None)
+        plan_rest = next((int(e.rest_seconds) for e in reversed(members) if e.rest_seconds), None)
+        for e in members:
+            rests[e.exercise_name].update(
+                group=key,
+                round=written or TRANSITION_REST_SECONDS,
+                final=written or plan_rest or REST_FALLBACK_SECONDS)
     return rests
 
 
-ADDED_EXERCISE_RESTS = {"rest": REST_FALLBACK_SECONDS, "superset": TRANSITION_REST_SECONDS}
+ADDED_EXERCISE_RESTS = {"rest": REST_FALLBACK_SECONDS, "group": None,
+                        "round": TRANSITION_REST_SECONDS, "final": REST_FALLBACK_SECONDS}
 
 
 def _trainer_phase(profile, planned_workout, phase_name=None):
@@ -1397,15 +1403,21 @@ def get_rest_stats(user_id):
     rests, planned, gaps = [], [], []
     for ws in sessions:
         planned_rest = {}
+        in_pairs = set()
         phase_type = None
         try:
             supersets = set(json.loads(ws.superset_exercises or "[]"))
         except ValueError:
             supersets = set()
         if ws.planned_workout:
-            planned_rest = {name: r["superset" if name in supersets else "rest"]
-                            for name, r in planned_rests(PlannedExercise.query.filter_by(
-                                planned_workout_id=ws.planned_workout_id).all()).items()}
+            # A gap between two sets of a plan-superset exercise holds its
+            # partner's set too, so those exercises are left out.
+            ex_rests = planned_rests(PlannedExercise.query.filter_by(
+                planned_workout_id=ws.planned_workout_id).order_by(
+                    PlannedExercise.order_index, PlannedExercise.id).all())
+            planned_rest = {name: r["round" if name in supersets else "rest"]
+                            for name, r in ex_rests.items()}
+            in_pairs = {name for name, r in ex_rests.items() if r["group"]}
             plan = ws.planned_workout.plan
             if plan is not None:
                 if plan.id not in phase_types_by_plan:
@@ -1417,6 +1429,8 @@ def get_rest_stats(user_id):
             if ls.rest_started_s is not None and ls.reps_completed:
                 by_exercise.setdefault(ls.exercise_name, {})[ls.set_number] = ls
         for name, sets in by_exercise.items():
+            if name in in_pairs:
+                continue
             suggested = phase_rest_seconds(planned_rest.get(name), phase_type)
             for number, ls in sets.items():
                 nxt = sets.get(number + 1)
@@ -2618,6 +2632,7 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
         superset_exercises=superset_exercises,
         rest_suggestions=rest_suggestions,
         added_exercise_rests=ADDED_EXERCISE_RESTS,
+        transition_rest_seconds=TRANSITION_REST_SECONDS,
         plan_phases=plan_phases,
         recovery_phases=recovery_phases,
         selected_phase_name=selected_phase_name,
