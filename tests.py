@@ -3741,8 +3741,21 @@ class TestRestTransitions:
         html = client.get("/workout/today").data.decode()
         body = html[html.index("function startSetRest"):]
         body = body[:body.index("\n}\n")]
-        assert "supersetActive" in body
-        assert "restSuperset" in body
+        assert "clockRestSeconds(btn)" in body
+        helper = html[html.index("function clockRestSeconds"):]
+        helper = helper[:helper.index("\n}\n")]
+        assert "restSuperset" in helper
+        # toggleSuperset() flips the hidden checkbox, not data-superset-active,
+        # so the clock must read the checkbox to follow a toggle mid-workout.
+        assert ".superset-checkbox" in helper
+        assert "supersetActive" not in helper
+
+    def test_long_rest_check_uses_the_clock_suggestion(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        body = html[html.index("function checkCoachTimers"):]
+        body = body[:body.index("\n}\n")]
+        assert "clockRestSeconds(" in body
+        assert "dataset.restSeconds" not in body
 
     def test_rest_stats_compare_with_the_transition(self, application, profile, transition_workout):
         for d in (1, 2, 3):
