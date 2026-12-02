@@ -4564,3 +4564,27 @@ class TestRestTrendChart:
 
     def test_tile_without_taps_has_no_chart(self, client, profile, active_plan):
         assert 'id="restTrend"' not in client.get("/").data.decode()
+
+
+class TestRestTrendChartNeedsTwoWorkouts:
+    """One workout drew a lone, stretched dot (Tim, 2026-12-02): the chart
+    waits for 2 workouts, and the latest-point dot stays round."""
+
+    def test_one_tapped_workout_has_no_chart(self, client, application, profile, upper_body):
+        _rest_session(application, profile, upper_body, [
+            ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 260)], delta_days=1)
+        html = client.get("/").data.decode()
+        stats = html[html.index('id="dashStats"'):]
+        assert 'id="restTrend"' not in html
+        assert "Chart starts after 2 workouts" in stats
+
+    def test_dot_is_not_stretched(self, client, application, profile, upper_body):
+        for d in (1, 2):
+            _rest_session(application, profile, upper_body, [
+                ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 260)], delta_days=d)
+        html = client.get("/").data.decode()
+        svg = html[html.index('id="restTrend"'):]
+        svg = svg[:svg.index("</svg>")]
+        assert "<circle" not in svg   # a circle stretches with preserveAspectRatio="none"
+        dot = svg[svg.index('class="rest-dot"'):]
+        assert 'vector-effect="non-scaling-stroke"' in dot[:dot.index(">")]
