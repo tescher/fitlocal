@@ -3705,6 +3705,55 @@ class TestRestTransitions:
         assert rests["Wall Sit"]["rest"] == 15
         assert rests["Calf Raise"]["rest"] == 15
 
+    # Openings of the superset notes in the active plan (Opalstack, 2026-12-02),
+    # with each workout's other exercises left out. Every pair is in the plan's
+    # text only (is_superset_default is off), so detection must come from the notes.
+    REAL_PAIRS = [
+        # (first, its notes, second, its notes, expected rest after the pair)
+        ("Spanish Squat or Wall Sit Isometric",
+         "A1, alternate with A2 (calf raises) during the rest. Required every lower day.",
+         "Single-Leg Calf Raise",
+         "A2. Do one set between each of the first three isometric rounds. Required every lower day.",
+         15),
+        ("Slow Step-Down from Low Box", "C1, go straight into C2. Required every lower day.",
+         "Slow-Eccentric Leg Extension",
+         "C2, superset with C1. Rest 75 s after the pair. Required every lower day.", 75),
+        ("Incline Dumbbell Press (Stop at Upper Arms Parallel)",
+         "A1, superset with A2 (Chest-Supported Row). Rest 75 s after each pair. First do 2 ramp sets.",
+         "Chest-Supported Incline Dumbbell Row (Neutral Grip)",
+         "A2, superset with A1. This row matches the press set for set.", 75),
+        ("Dumbbell Lateral Raise", "B1, go straight into B2. These hit RPE 10 repeatedly last cycle.",
+         "Prone Incline Rear-Delt Raise", "B2, superset with B1. Adds pulling volume.", 15),
+        ("Seated Hammer Curl", "C1, go straight into C2. This is the only curl in the plan.",
+         "Overhead Dumbbell Triceps Extension (Seated, Two Hands)",
+         "C2, superset with C1. Last cycle you reached 35 lb at RPE 10.", 15),
+        ("Neutral-Grip Pull-Up", "A1, go straight into A2. Replaces chin-ups.",
+         "Half-Kneeling Landmine Press",
+         "A2, superset with A1. Rest 90 s after the pair. This shoulder-friendly press angle suits your repair.", 90),
+        ("Single-Arm Dumbbell Row (Bench-Supported, Neutral Grip)",
+         "B1, go straight into B2. Start around 35-45 lb.",
+         "Incline Neutral-Grip Dumbbell Squeeze Press",
+         "B2, superset with B1. Rest 75 s after the pair.", 75),
+        ("Standing Straight-Arm Lat Pulldown", "C1, go straight into C2. Done on the lat pulldown cable.",
+         "Cable Triceps Pushdown (Rope or Band, Neutral Grip)",
+         "C2, superset with C1. Rest 60 s after the pair. Uses the lat pulldown cable.", 60),
+        ("Prone Incline Y-Raise", "D1, go straight into D2. Strengthens the lower traps.",
+         "Half-Kneeling Pallof Press", "D2, superset with D1. Anti-rotation core for carving turns.", 15),
+    ]
+
+    @pytest.mark.parametrize("first, first_notes, second, second_notes, after_pair", REAL_PAIRS)
+    def test_every_superset_in_the_current_plan(self, first, first_notes, second, second_notes, after_pair):
+        rests = self._rests([
+            _pe("Box Squat", "main", 120, "Replaces front squats. Weeks 2, 6 and 10: 2 sets."),
+            _pe(first, "main", 45, first_notes),
+            _pe(second, "main", 60, second_notes),
+            _pe("Dead Bug", "main", 30, "Anti-extension core."),
+        ])
+        assert rests[first]["rest"] == 15               # straight on to the second exercise
+        assert rests[second]["rest"] == after_pair      # the notes' rest, else 15 s
+        assert rests["Box Squat"]["rest"] == 120        # neighbours are not pulled in
+        assert rests["Dead Bug"]["rest"] == 30
+
     def test_superset_toggle_uses_the_text_or_15_s(self):
         rests = self._rests([
             _pe("SUPERSET: Curl / Pushdown", "main", 90,
