@@ -1350,7 +1350,7 @@ def _prev_next_month(year, month):
 # Dashboard stats
 # ---------------------------------------------------------------------------
 
-REST_STATS_SESSIONS = 10      # average over the last 10 workouts with clock taps
+REST_STATS_SESSIONS = 12      # average and chart over the last 12 workouts with clock taps
 REST_STATS_MIN_SESSIONS = 1   # show from the first workout with taps (Tim, 2026-12-02)
 REST_SECONDS_PER_REP = 3      # allowance for the set itself inside a tap-to-tap gap
 REST_MAX_SECONDS = 360        # longer than 6 min is an interruption, not rest
@@ -1443,10 +1443,13 @@ def get_rest_stats(user_id):
     if len(session_ids) < REST_STATS_MIN_SESSIONS:
         return None
 
-    sessions = WorkoutSession.query.filter(WorkoutSession.id.in_(session_ids)).all()
+    sessions = (WorkoutSession.query.filter(WorkoutSession.id.in_(session_ids))
+                .order_by(WorkoutSession.date, WorkoutSession.id).all())
     phase_types_by_plan = {}
     rests, planned, gaps = [], [], []
+    trend = []
     for ws in sessions:
+        first = len(rests)
         planned_rest = {}
         in_pairs = set()
         phase_type = None
@@ -1491,10 +1494,25 @@ def get_rest_stats(user_id):
                 gaps.append(gap)
                 rests.append(rest)
                 planned.append(suggested)
+        if len(rests) > first:
+            n = len(rests) - first
+            trend.append({"date": ws.date,
+                          "rest": int(round(sum(rests[first:]) / n)),
+                          "planned": int(round(sum(planned[first:]) / n))})
 
     if not rests:
         return None
+    # Both lines on one scale, so the gap between them reads as long or short.
+    values = [t["rest"] for t in trend] + [t["planned"] for t in trend]
+    lo, hi = min(values), max(values)
+    pad_y = max(5, (hi - lo) * 0.1)
+
+    def _points(key):
+        return _sparkline_points([t[key] for t in trend], lo=lo - pad_y, hi=hi + pad_y)
     return {
+        "trend": trend,
+        "points": _points("rest"),
+        "plan_points": _points("planned"),
         "avg_rest": int(round(sum(rests) / len(rests))),
         "avg_planned": int(round(sum(planned) / len(planned))),
         "avg_gap": int(round(sum(gaps) / len(gaps))),
@@ -1598,13 +1616,16 @@ def estimated_strength(weight, reps, rpe):
     return weight * (1 + (reps + in_reserve) / 30.0)
 
 
-def _sparkline_points(values, width=100, height=32, pad=3, xs=None, x_span=None):
+def _sparkline_points(values, width=100, height=32, pad=3, xs=None, x_span=None,
+                      lo=None, hi=None):
     """SVG polyline points for a small trend line (viewBox 0 0 width height).
     xs places the values along a time axis of x_span steps (e.g. week
-    offsets); without it they are spaced evenly."""
+    offsets); without it they are spaced evenly. lo/hi fix the vertical
+    range (to draw several lines on one scale); by default it fits the values."""
     if not values:
         return ""
-    lo, hi = min(values), max(values)
+    lo = min(values) if lo is None else lo
+    hi = max(values) if hi is None else hi
     span = (hi - lo) or 1
     n = len(values)
     if xs is None:

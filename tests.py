@@ -3990,13 +3990,13 @@ class TestRestRecording:
                 delta_days=d, phase_name="Recovery Week 1")
         assert _rest_stats(application, profile)["avg_planned"] == 60
 
-    def test_uses_the_last_ten_tapped_workouts(self, application, profile, upper_body):
-        for d in range(1, 13):
-            gap = 130 if d <= 10 else 230
+    def test_uses_the_last_twelve_tapped_workouts(self, application, profile, upper_body):
+        for d in range(1, 15):
+            gap = 130 if d <= 12 else 230
             _rest_session(application, profile, upper_body, [
                 ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 100 + gap)], delta_days=d)
         stats = _rest_stats(application, profile)
-        assert stats["sessions"] == 10
+        assert stats["sessions"] == 12
         assert stats["avg_gap"] == 130
 
     def test_other_users_and_paused_sessions_are_ignored(self, application, profile, upper_body):
