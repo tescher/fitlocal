@@ -587,7 +587,8 @@ function checkCoachTimers() {
     const now = Date.now();
     if (COACH_CHECKIN.lastSetAt) {
         if (COACH_CHECKIN.longRestSent || coachAllRows().every(coachRowDone)) return;
-        const rest = parseFloat(COACH_CHECKIN.lastBlock.dataset.restSeconds) || 90;
+        const clock = COACH_CHECKIN.lastBlock.querySelector('.btn-set-rest');
+        const rest = (clock && typeof clockRestSeconds === 'function' && clockRestSeconds(clock)) || 90;
         const elapsed = (now - COACH_CHECKIN.lastSetAt) / 1000;
         if (elapsed >= Math.max(rest * config.long_rest_factor, rest + 60)) {
             COACH_CHECKIN.longRestSent = true;

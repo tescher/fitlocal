@@ -697,16 +697,23 @@ function startRest(seconds) {
 // shorter recovery value when the phase dropdown is on a recovery (deload) phase.
 const REST_TIMER = {{ {"recoveryPhases": recovery_phases} | tojson }};
 
-function startSetRest(btn) {
+// What a set row's clock starts: the superset value while the block's Superset
+// toggle is on (toggleSuperset() flips the hidden checkbox), the shorter
+// recovery value in a recovery phase. See planned_rests() in app.py. The
+// trainer's long-rest check uses it too.
+function clockRestSeconds(btn) {
     const phase = document.querySelector('select[name="phase_name"]');
     const recovery = phase && REST_TIMER.recoveryPhases.indexOf(phase.value) !== -1;
-    // A block toggled to Superset rests only for the changeover (15 s) unless
-    // its notes give a rest; see planned_rests() in app.py.
     const block = btn.closest('.exercise-block');
-    const superset = block && block.dataset.supersetActive === 'true';
+    const box = block && block.querySelector('.superset-checkbox');
+    const superset = !!(box && box.checked);
     const d = btn.dataset;
-    const seconds = parseInt(superset ? (recovery ? d.restSupersetRecovery : d.restSuperset)
-                                      : (recovery ? d.restTimerRecovery : d.restTimer), 10);
+    return parseInt(superset ? (recovery ? d.restSupersetRecovery : d.restSuperset)
+                             : (recovery ? d.restTimerRecovery : d.restTimer), 10);
+}
+
+function startSetRest(btn) {
+    const seconds = clockRestSeconds(btn);
     if (seconds > 0) startRest(seconds);
     // Record when this set ended, on the workout timer (so pauses don't count).
     // A second tap on the same row replaces the first.
