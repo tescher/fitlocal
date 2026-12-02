@@ -2146,6 +2146,17 @@ tr.hist-detail-row td {
     margin: 0.2rem 0;
 }
 
+.rest-spark {
+    width: 100%;
+    height: 36px;
+    margin: 0.2rem 0;
+    overflow: visible;
+}
+
+.rest-line { stroke: var(--chart-volume); stroke-width: 2; }
+.rest-plan-line { stroke: var(--text-muted); stroke-width: 1.5; }
+.rest-dot { fill: var(--chart-volume); }
+
 .lift-first {
     display: flex;
     align-items: center;

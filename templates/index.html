@@ -85,7 +85,9 @@
         {% if rest_stats %}
         {% set rest_diff = rest_stats.avg_rest - rest_stats.avg_planned %}
         <div class="dash-stat-value" title="Set to set: {{ rest_stats.avg_gap | mmss }} including the set itself">{{ rest_stats.avg_rest | mmss }}</div>
-        <div class="dash-stat-label">Avg rest between sets · {{ rest_stats.sessions }} workout{{ '' if rest_stats.sessions == 1 else 's' }}</div>
+        <div class="dash-stat-label">Avg rest between sets · {{ 'Last %d workouts' % rest_stats.sessions if rest_stats.sessions > 1 else '1 workout' }}</div>
+        {% set last = rest_stats.trend[-1] %}
+        <svg class="rest-spark" id="restTrend" viewBox="0 0 100 32" preserveAspectRatio="none" role="img" aria-label="Average rest per workout, last {{ rest_stats.trend|length }}: latest {{ last.rest | mmss }} against {{ last.planned | mmss }} planned"><polyline class="rest-plan-line" points="{{ rest_stats.plan_points }}" fill="none" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/><polyline class="rest-line" points="{{ rest_stats.points }}" fill="none" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>{% set lp = rest_stats.points.split(' ')[-1].split(',') %}<circle class="rest-dot" cx="{{ lp[0] }}" cy="{{ lp[1] }}" r="2.5"><title>{{ last.date.strftime('%b') }} {{ last.date.day }}: {{ last.rest | mmss }} rest, {{ last.planned | mmss }} planned</title></circle></svg>
         <div class="dash-stat-note{{ ' warn' if rest_diff > 15 }}">Plan {{ rest_stats.avg_planned | mmss }} · {% if rest_diff > 5 %}{{ rest_diff }} s long{% elif rest_diff < -5 %}{{ -rest_diff }} s short{% else %}on plan{% endif %}</div>
         {% else %}
         <div class="dash-stat-value">—</div>
