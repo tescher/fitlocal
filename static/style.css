@@ -2155,7 +2155,7 @@ tr.hist-detail-row td {
 
 .rest-line { stroke: var(--chart-volume); stroke-width: 2; }
 .rest-plan-line { stroke: var(--text-muted); stroke-width: 1.5; }
-.rest-dot { fill: var(--chart-volume); }
+.rest-dot { fill: none; stroke: var(--chart-volume); stroke-width: 6; }
 
 .lift-first {
     display: flex;
