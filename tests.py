@@ -3916,16 +3916,15 @@ class TestRestRecording:
     def test_startup_migration_adds_the_column(self):
         assert "ALTER TABLE logged_set ADD COLUMN rest_started_s INTEGER" in _read("app.py")
 
-    def test_no_stats_until_three_workouts_have_taps(self, application, profile, upper_body):
-        for d in (1, 2):
-            _rest_session(application, profile, upper_body,
-                          [("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 250)], delta_days=d)
+    def test_stats_from_the_first_workout_with_taps(self, application, profile, upper_body):
+        """Tim (2026-12-02): waiting for 3 tapped workouts left the tile empty
+        after a workout he had tapped through."""
         _rest_session(application, profile, upper_body,
                       [("Bench Press", 1, 10, None), ("Bench Press", 2, 10, None)], delta_days=3)
         assert _rest_stats(application, profile) is None  # the untapped workout doesn't count
         _rest_session(application, profile, upper_body,
-                      [("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 250)], delta_days=4)
-        assert _rest_stats(application, profile)["sessions"] == 3
+                      [("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 250)], delta_days=1)
+        assert _rest_stats(application, profile)["sessions"] == 1
 
     def test_rest_is_the_gap_minus_three_seconds_per_rep(self, application, profile, upper_body):
         for d in (1, 2, 3):
@@ -4368,7 +4367,8 @@ class TestDashboardLayout:
         stats = html[html.index('id="dashStats"'):]
         assert "Week streak" in stats and "Best: 2 weeks" in stats
         assert "Avg workout" in stats and "50" in stats
-        assert "Last session" in stats
+        assert "Last session" not in stats  # repeated the Next Up card (Tim, 2026-12-02)
+        assert "PRs" in stats
         assert "Tap the clock after each set" in stats
 
     def test_rest_tile_shows_the_average(self, client, application, profile, upper_body):
@@ -4424,3 +4424,92 @@ class TestDashboardLayout:
 
     def test_no_key_lifts_without_history(self, client, profile, active_plan):
         assert 'id="keyLifts"' not in client.get("/").data.decode()
+
+
+# ---------------------------------------------------------------------------
+# Personal records tile, replacing "Last session" (2026-12-02)
+# ---------------------------------------------------------------------------
+
+def _pr_session(application, profile_id, planned_workout_id, sets, days_ago):
+    """sets: (exercise, weight or None, reps)."""
+    with application.app_context():
+        ws = WorkoutSession(user_id=profile_id, planned_workout_id=planned_workout_id,
+                            date=date.today() - timedelta(days=days_ago), status="completed")
+        db.session.add(ws)
+        db.session.flush()
+        for i, (name, weight, reps) in enumerate(sets, 1):
+            db.session.add(LoggedSet(session_id=ws.id, exercise_name=name, set_number=i,
+                                     weight_lbs=weight, reps_completed=reps))
+        db.session.commit()
+
+
+def _prs(application, profile_id):
+    with application.app_context():
+        return flask_app.get_recent_prs(profile_id)
+
+
+class TestRecentPRs:
+    """The fourth dashboard tile counts personal records in the last 30 days:
+    a set heavier than any before, or more reps at the heaviest weight (most
+    reps for bodyweight), matched across plans by exercise_family()."""
+
+    def test_counts_new_bests_in_the_last_30_days(self, application, profile, upper_body):
+        _pr_session(application, profile, upper_body, [("Bench Press", 135, 10)], 40)
+        _pr_session(application, profile, upper_body, [("Bench Press", 145, 8)], 10)
+        _pr_session(application, profile, upper_body,
+                    [("Bench Press", 145, 9), ("Bench Press", 145, 7)], 5)
+        _pr_session(application, profile, upper_body, [("Bench Press", 140, 10)], 2)
+        prs = _prs(application, profile)
+        assert prs["count"] == 2
+        assert prs["latest"]["name"] == "Bench Press"
+        assert (prs["latest"]["weight"], prs["latest"]["reps"]) == (145, 9)
+        assert prs["latest"]["date"] == date.today() - timedelta(days=5)
+
+    def test_first_time_is_not_a_record(self, application, profile, upper_body):
+        _pr_session(application, profile, upper_body, [("Bench Press", 135, 10)], 3)
+        assert _prs(application, profile)["count"] == 0
+
+    def test_bodyweight_counts_reps(self, application, profile, upper_body):
+        _pr_session(application, profile, upper_body, [("Pull-Ups", None, 8)], 20)
+        _pr_session(application, profile, upper_body, [("Pull-Ups", None, 10)], 1)
+        prs = _prs(application, profile)
+        assert prs["count"] == 1
+        assert prs["latest"]["weight"] is None and prs["latest"]["reps"] == 10
+
+    def test_renamed_variant_shares_history(self, application, profile, upper_body):
+        _pr_session(application, profile, upper_body, [("Incline DB Press", 50, 10)], 20)
+        _pr_session(application, profile, upper_body,
+                    [("Incline Dumbbell Press (Stop at Upper Arms Parallel)", 45, 10)], 1)
+        assert _prs(application, profile)["count"] == 0
+
+    def test_warm_up_and_cool_down_dont_count(self, application, profile, upper_body):
+        with application.app_context():
+            db.session.add(PlannedExercise(planned_workout_id=upper_body, exercise_name="Arm Circles",
+                                           sets_prescribed=1, reps_prescribed="10",
+                                           exercise_type="warmup"))
+            db.session.commit()
+        _pr_session(application, profile, upper_body, [("Arm Circles", None, 10)], 20)
+        _pr_session(application, profile, upper_body, [("Arm Circles", None, 20)], 1)
+        assert _prs(application, profile)["count"] == 0
+
+    def test_tile_shows_count_and_latest(self, client, application, profile, upper_body):
+        _pr_session(application, profile, upper_body, [("Bench Press", 135, 10)], 20)
+        _pr_session(application, profile, upper_body, [("Bench Press", 145, 8)], 1)
+        html = client.get("/").data.decode()
+        stats = html[html.index('id="dashStats"'):]
+        stats = stats[:stats.index('id="keyLifts"') if 'id="keyLifts"' in stats else len(stats)]
+        assert "PRs · last 30 days" in stats
+        assert "Bench Press 145 lbs × 8" in stats
+
+    def test_tile_without_records(self, client, profile, active_plan):
+        stats = client.get("/").data.decode()
+        stats = stats[stats.index('id="dashStats"'):]
+        assert "PRs · last 30 days" in stats
+        assert "No new bests yet" in stats
+
+    def test_rest_tile_says_how_many_workouts(self, client, application, profile, upper_body):
+        _rest_session(application, profile, upper_body, [
+            ("Bench Press", 1, 10, 100), ("Bench Press", 2, 10, 250)], delta_days=1)
+        stats = client.get("/").data.decode()
+        stats = stats[stats.index('id="dashStats"'):]
+        assert "Avg rest between sets · 1 workout<" in stats
