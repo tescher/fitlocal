@@ -3681,129 +3681,163 @@ class TestRestTransitions:
         assert rests["Squat"]["rest"] == 120
         assert rests["Carry"]["rest"] == 90
 
-    def test_first_of_a_pair_is_a_transition_and_second_uses_the_pair_rest(self):
+    # Superset rule (Tim, 2026-12-02): "Set A1 - 15s - B1 - 15s - A2 - 15s - B2 -
+    # Plan rest". Every changeover in a plan superset is 15 s, between rounds too;
+    # after the last set of the pair the clock uses the plan's rest. A rest the
+    # notes give ("Rest 75 s after the pair") replaces both the between-rounds 15 s
+    # and the plan rest. planned_rests() gives each member its group and those two
+    # values; the page's clockRestSeconds() picks one per set row at tap time.
+
+    def test_pair_members_share_a_group(self):
         rests = self._rests([
+            _pe("Squat", "main", 120),
             _pe("Step-Down", "main", 0, "C1, go straight into C2."),
-            _pe("Leg Extension", "main", 75, "C2, superset with C1. Rest 75 s after the pair."),
+            _pe("Leg Extension", "main", 75, "C2, superset with C1."),
         ])
-        assert rests["Step-Down"]["rest"] == 15
-        assert rests["Leg Extension"]["rest"] == 75
+        assert rests["Step-Down"]["group"] == rests["Leg Extension"]["group"] is not None
+        assert rests["Squat"]["group"] is None
 
-    def test_pair_rest_written_on_the_first_exercise_applies_after_the_second(self):
+    def test_pair_without_a_written_rest_is_15_s_between_rounds_then_plan_rest(self):
         rests = self._rests([
-            _pe("Incline Press", "main", 75, "A1, superset with A2. Rest 75 s after each pair."),
-            _pe("Row", "main", 75, "A2, superset with A1."),
+            _pe("Lateral Raise", "main", 0, "B1, go straight into B2."),
+            _pe("Rear-Delt Raise", "main", 60, "B2, superset with B1. Adds pulling volume."),
         ])
-        assert rests["Incline Press"]["rest"] == 15
-        assert rests["Row"]["rest"] == 75
+        for name in ("Lateral Raise", "Rear-Delt Raise"):
+            assert rests[name]["round"] == 15
+            assert rests[name]["final"] == 60      # the last exercise's planned rest
 
-    def test_pair_without_a_written_rest_is_15_s_both_ways(self):
+    def test_pair_rest_in_the_notes_replaces_both(self):
+        rests = self._rests([
+            _pe("Incline Press", "main", 90, "A1, superset with A2. Rest 75 s after each pair."),
+            _pe("Row", "main", 60, "A2, superset with A1."),
+        ])
+        assert rests["Row"]["round"] == 75
+        assert rests["Row"]["final"] == 75
+
+    def test_plan_rest_falls_back_to_the_partner_then_90(self):
         rests = self._rests([
             _pe("Wall Sit", "main", 45, "A1, alternate with A2 (calf raises) during the rest."),
             _pe("Calf Raise", "main", 0, "A2. Do one set between each isometric round."),
+            _pe("Y-Raise", "main", 0, "D1, go straight into D2."),
+            _pe("Pallof Press", "main", None, "D2, superset with D1."),
         ])
-        assert rests["Wall Sit"]["rest"] == 15
-        assert rests["Calf Raise"]["rest"] == 15
+        assert rests["Calf Raise"]["final"] == 45
+        assert rests["Pallof Press"]["final"] == 90
 
     # Openings of the superset notes in the active plan (Opalstack, 2026-12-02),
     # with each workout's other exercises left out. Every pair is in the plan's
     # text only (is_superset_default is off), so detection must come from the notes.
     REAL_PAIRS = [
-        # (first, its notes, second, its notes, expected rest after the pair)
+        # (first, notes, rest_seconds, second, notes, rest_seconds, between rounds, after the last set)
         ("Spanish Squat or Wall Sit Isometric",
-         "A1, alternate with A2 (calf raises) during the rest. Required every lower day.",
+         "A1, alternate with A2 (calf raises) during the rest. Required every lower day.", 45,
          "Single-Leg Calf Raise",
-         "A2. Do one set between each of the first three isometric rounds. Required every lower day.",
-         15),
-        ("Slow Step-Down from Low Box", "C1, go straight into C2. Required every lower day.",
+         "A2. Do one set between each of the first three isometric rounds. Required every lower day.", 0,
+         15, 45),
+        ("Slow Step-Down from Low Box", "C1, go straight into C2. Required every lower day.", 0,
          "Slow-Eccentric Leg Extension",
-         "C2, superset with C1. Rest 75 s after the pair. Required every lower day.", 75),
+         "C2, superset with C1. Rest 75 s after the pair. Required every lower day.", 75, 75, 75),
         ("Incline Dumbbell Press (Stop at Upper Arms Parallel)",
-         "A1, superset with A2 (Chest-Supported Row). Rest 75 s after each pair. First do 2 ramp sets.",
+         "A1, superset with A2 (Chest-Supported Row). Rest 75 s after each pair. First do 2 ramp sets.", 75,
          "Chest-Supported Incline Dumbbell Row (Neutral Grip)",
-         "A2, superset with A1. This row matches the press set for set.", 75),
-        ("Dumbbell Lateral Raise", "B1, go straight into B2. These hit RPE 10 repeatedly last cycle.",
-         "Prone Incline Rear-Delt Raise", "B2, superset with B1. Adds pulling volume.", 15),
-        ("Seated Hammer Curl", "C1, go straight into C2. This is the only curl in the plan.",
+         "A2, superset with A1. This row matches the press set for set.", 75, 75, 75),
+        ("Dumbbell Lateral Raise", "B1, go straight into B2. These hit RPE 10 repeatedly last cycle.", 0,
+         "Prone Incline Rear-Delt Raise", "B2, superset with B1. Adds pulling volume.", 60, 15, 60),
+        ("Seated Hammer Curl", "C1, go straight into C2. This is the only curl in the plan.", 0,
          "Overhead Dumbbell Triceps Extension (Seated, Two Hands)",
-         "C2, superset with C1. Last cycle you reached 35 lb at RPE 10.", 15),
-        ("Neutral-Grip Pull-Up", "A1, go straight into A2. Replaces chin-ups.",
+         "C2, superset with C1. Last cycle you reached 35 lb at RPE 10.", 60, 15, 60),
+        ("Neutral-Grip Pull-Up", "A1, go straight into A2. Replaces chin-ups.", 0,
          "Half-Kneeling Landmine Press",
-         "A2, superset with A1. Rest 90 s after the pair. This shoulder-friendly press angle suits your repair.", 90),
+         "A2, superset with A1. Rest 90 s after the pair. This shoulder-friendly press angle suits your repair.", 90,
+         90, 90),
         ("Single-Arm Dumbbell Row (Bench-Supported, Neutral Grip)",
-         "B1, go straight into B2. Start around 35-45 lb.",
+         "B1, go straight into B2. Start around 35-45 lb.", 0,
          "Incline Neutral-Grip Dumbbell Squeeze Press",
-         "B2, superset with B1. Rest 75 s after the pair.", 75),
-        ("Standing Straight-Arm Lat Pulldown", "C1, go straight into C2. Done on the lat pulldown cable.",
+         "B2, superset with B1. Rest 75 s after the pair.", 75, 75, 75),
+        ("Standing Straight-Arm Lat Pulldown", "C1, go straight into C2. Done on the lat pulldown cable.", 0,
          "Cable Triceps Pushdown (Rope or Band, Neutral Grip)",
-         "C2, superset with C1. Rest 60 s after the pair. Uses the lat pulldown cable.", 60),
-        ("Prone Incline Y-Raise", "D1, go straight into D2. Strengthens the lower traps.",
-         "Half-Kneeling Pallof Press", "D2, superset with D1. Anti-rotation core for carving turns.", 15),
+         "C2, superset with C1. Rest 60 s after the pair. Uses the lat pulldown cable.", 60, 60, 60),
+        ("Prone Incline Y-Raise", "D1, go straight into D2. Strengthens the lower traps.", 0,
+         "Half-Kneeling Pallof Press", "D2, superset with D1. Anti-rotation core for carving turns.", 45,
+         15, 45),
     ]
 
-    @pytest.mark.parametrize("first, first_notes, second, second_notes, after_pair", REAL_PAIRS)
-    def test_every_superset_in_the_current_plan(self, first, first_notes, second, second_notes, after_pair):
+    @pytest.mark.parametrize("first, first_notes, first_rest, second, second_notes, second_rest, "
+                             "between, final", REAL_PAIRS)
+    def test_every_superset_in_the_current_plan(self, first, first_notes, first_rest, second,
+                                                second_notes, second_rest, between, final):
         rests = self._rests([
             _pe("Box Squat", "main", 120, "Replaces front squats. Weeks 2, 6 and 10: 2 sets."),
-            _pe(first, "main", 45, first_notes),
-            _pe(second, "main", 60, second_notes),
+            _pe(first, "main", first_rest, first_notes),
+            _pe(second, "main", second_rest, second_notes),
             _pe("Dead Bug", "main", 30, "Anti-extension core."),
         ])
-        assert rests[first]["rest"] == 15               # straight on to the second exercise
-        assert rests[second]["rest"] == after_pair      # the notes' rest, else 15 s
-        assert rests["Box Squat"]["rest"] == 120        # neighbours are not pulled in
-        assert rests["Dead Bug"]["rest"] == 30
+        assert rests[first]["group"] == rests[second]["group"] is not None
+        assert (rests[second]["round"], rests[second]["final"]) == (between, final)
+        assert rests["Box Squat"] == {"rest": 120, "group": None, "round": 15, "final": 120}
+        assert rests["Dead Bug"]["group"] is None
 
-    def test_superset_toggle_uses_the_text_or_15_s(self):
+    def test_superset_toggle_rounds_are_15_s_then_the_planned_rest(self):
         rests = self._rests([
             _pe("SUPERSET: Curl / Pushdown", "main", 90,
                 "Rest 90 sec after completing both exercises.", superset=True),
             _pe("Bench Press", "main", 90, ""),
         ])
-        assert rests["SUPERSET: Curl / Pushdown"]["superset"] == 90
-        assert rests["SUPERSET: Curl / Pushdown"]["rest"] == 90
-        assert rests["Bench Press"]["superset"] == 15
-        assert rests["Bench Press"]["rest"] == 90
+        combined = rests["SUPERSET: Curl / Pushdown"]
+        assert (combined["round"], combined["final"]) == (90, 90)
+        assert (rests["Bench Press"]["round"], rests["Bench Press"]["final"]) == (15, 90)
 
     def test_page_clocks_carry_the_transition_rests(self, client, profile, transition_workout):
         html = client.get("/workout/today").data.decode()
 
+        def block(name):
+            start = html.index(f'data-exercise-name="{name}"')
+            return html[html.rindex("<div", 0, start):start]
+
         def clock(name):
-            block = html[html.index(f'data-exercise-name="{name}"'):]
-            block = block[block.index('class="btn-set-rest"'):]
-            return block[:block.index(">")]
+            b = html[html.index(f'data-exercise-name="{name}"'):]
+            b = b[b.index('class="btn-set-rest"'):]
+            return b[:b.index(">")]
 
         assert 'data-rest-timer="15"' in clock("Band Pull-Aparts")
         assert 'data-rest-timer="30"' in clock("Arm Circles")
-        assert 'data-rest-timer="15"' in clock("Step-Down")
-        assert 'data-rest-timer="75"' in clock("Leg Extension")
         assert 'data-rest-timer="15"' in clock("Wall Calf Stretch")
+        assert 'data-rest-round="75" data-rest-round-recovery="45"' in clock("Leg Extension")
+        assert 'data-rest-final="75" data-rest-final-recovery="45"' in clock("Leg Extension")
+        assert 'data-superset-group="C"' in block("Step-Down")
+        assert 'data-superset-group="C"' in block("Leg Extension")
+        assert "data-superset-group" not in block("Bench Press")
         assert 'data-rest-timer="90" data-rest-timer-recovery="60"' in clock("Bench Press")
-        assert 'data-rest-superset="15" data-rest-superset-recovery="15"' in clock("Bench Press")
+        assert 'data-rest-round="15"' in clock("Bench Press")
+        assert 'data-rest-final="90"' in clock("Bench Press")
 
-    def test_added_exercise_superset_is_a_transition(self, client, profile, active_plan):
+    def test_added_exercise_superset_rounds_are_transitions(self, client, profile, active_plan):
         html = client.get("/workout/today").data.decode()
         template = html[html.index('id="addedExerciseTemplate"'):]
-        assert 'data-rest-superset="15"' in template[:template.index("</table>")]
+        template = template[:template.index("</table>")]
+        assert 'data-rest-round="15"' in template
+        assert 'data-rest-final="90"' in template
 
-    def test_clock_uses_the_superset_rest_when_the_toggle_is_on(self, client, profile, active_plan):
+    def test_clock_picks_the_value_for_the_set_row_at_tap_time(self, client, profile, active_plan):
         html = client.get("/workout/today").data.decode()
         body = html[html.index("function startSetRest"):]
         body = body[:body.index("\n}\n")]
         assert "clockRestSeconds(btn)" in body
         helper = html[html.index("function clockRestSeconds"):]
         helper = helper[:helper.index("\n}\n")]
-        assert "restSuperset" in helper
-        # toggleSuperset() flips the hidden checkbox, not data-superset-active,
-        # so the clock must read the checkbox to follow a toggle mid-workout.
-        assert ".superset-checkbox" in helper
+        # Rows are counted when the clock is tapped, so "+ Add Set" rows count too.
+        for needed in ("supersetGroup", "restRound", "restFinal", "TRANSITION_REST_SECONDS",
+                       ".superset-checkbox"):
+            assert needed in helper
+        # toggleSuperset() flips the hidden checkbox, not data-superset-active.
         assert "supersetActive" not in helper
 
-    def test_long_rest_check_uses_the_clock_suggestion(self, client, profile, active_plan):
+    def test_long_rest_check_uses_the_logged_rows_clock(self, client, profile, active_plan):
         html = client.get("/workout/today").data.decode()
         body = html[html.index("function checkCoachTimers"):]
         body = body[:body.index("\n}\n")]
         assert "clockRestSeconds(" in body
+        assert "lastRow" in body
         assert "dataset.restSeconds" not in body
 
     def test_rest_stats_compare_with_the_transition(self, application, profile, transition_workout):
@@ -3813,6 +3847,15 @@ class TestRestTransitions:
         stats = _rest_stats(application, profile)
         assert stats["avg_planned"] == 15
         assert stats["avg_rest"] == 20
+
+    def test_rest_stats_skip_plan_superset_exercises(self, application, profile, transition_workout):
+        # A gap between two sets of a superset exercise holds the other exercise too.
+        for d in (1, 2, 3):
+            _rest_session(application, profile, transition_workout, [
+                ("Step-Down", 1, 8, 100), ("Leg Extension", 1, 10, 160),
+                ("Step-Down", 2, 8, 300), ("Leg Extension", 2, 10, 360),
+                ("Band Pull-Aparts", 1, 5, 400), ("Band Pull-Aparts", 2, 5, 435)], delta_days=d)
+        assert _rest_stats(application, profile)["gaps"] == 3
 
 
 class TestRestRecording:
