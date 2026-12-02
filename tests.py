@@ -3615,6 +3615,144 @@ def _rest_stats(application, profile_id):
         return flask_app.get_rest_stats(profile_id)
 
 
+def _pe(name, type_="main", rest=90, notes="", superset=False):
+    return PlannedExercise(exercise_name=name, exercise_type=type_, rest_seconds=rest,
+                           sets_prescribed=2, reps_prescribed="10",
+                           notes=notes, is_superset_default=superset)
+
+
+@pytest.fixture
+def transition_workout(application, active_plan):
+    """Upper Body gets a warm-up, a labelled superset pair and a cool-down,
+    as the 2026-12 plans write them."""
+    with application.app_context():
+        pw = PlannedWorkout.query.filter_by(workout_name="Upper Body").first()
+        for i, pe in enumerate([
+            _pe("Band Pull-Aparts", "warmup", 0, "Light band."),
+            _pe("Arm Circles", "warmup", 30, "Rest 30 s between rounds."),
+            _pe("Step-Down", "main", 0, "C1, go straight into C2. Required every lower day."),
+            _pe("Leg Extension", "main", 75, "C2, superset with C1. Rest 75 s after the pair."),
+            _pe("Wall Calf Stretch", "cooldown", 0, "Gentle."),
+        ]):
+            pe.planned_workout_id = pw.id
+            pe.order_index = 10 + i
+            db.session.add(pe)
+        db.session.commit()
+        return pw.id
+
+
+class TestRestTransitions:
+    """Warm-up, cool-down and superset clocks are 15 s transitions unless the
+    exercise's notes give a rest (Tim, 2026-12-02: the 12-02 lower day's
+    warm-ups, cool-downs and C1/A2 got the 90 s fallback)."""
+
+    @pytest.mark.parametrize("text, expected", [
+        ("Rest 75 s after the pair.", (75, True)),
+        ("Rest 90 sec after completing both exercises.", (90, True)),
+        ("Rest 75 seconds after each pair.", (75, True)),
+        ("Rest 30 s between rounds.", (30, False)),
+        ("rest 1 min between sides", (60, False)),
+        ("Rest 1:30 after the pair", (90, True)),
+        ("Peak: hit failure, rest 15 sec, continue to failure.", None),
+        ("This is a rest-pause set.", None),
+        ("Alternate with A2 during the rest.", None),
+        ("", None),
+        (None, None),
+    ])
+    def test_rest_from_text(self, text, expected):
+        assert flask_app.rest_from_text(text) == expected
+
+    def _rests(self, exercises):
+        return flask_app.planned_rests(exercises)
+
+    def test_warmup_and_cooldown_are_15_s_transitions(self):
+        rests = self._rests([_pe("Glide", "warmup", 0), _pe("Walks", "warmup", 30),
+                             _pe("Stretch", "cooldown", None)])
+        assert rests["Glide"]["rest"] == 15
+        assert rests["Walks"]["rest"] == 15     # rest_seconds is not "the description"
+        assert rests["Stretch"]["rest"] == 15
+
+    def test_warmup_rest_in_the_notes_wins(self):
+        rests = self._rests([_pe("Walks", "warmup", 0, "Rest 30 s between rounds.")])
+        assert rests["Walks"]["rest"] == 30
+
+    def test_main_exercise_keeps_its_planned_rest(self):
+        rests = self._rests([_pe("Squat", "main", 120), _pe("Carry", "main", None)])
+        assert rests["Squat"]["rest"] == 120
+        assert rests["Carry"]["rest"] == 90
+
+    def test_first_of_a_pair_is_a_transition_and_second_uses_the_pair_rest(self):
+        rests = self._rests([
+            _pe("Step-Down", "main", 0, "C1, go straight into C2."),
+            _pe("Leg Extension", "main", 75, "C2, superset with C1. Rest 75 s after the pair."),
+        ])
+        assert rests["Step-Down"]["rest"] == 15
+        assert rests["Leg Extension"]["rest"] == 75
+
+    def test_pair_rest_written_on_the_first_exercise_applies_after_the_second(self):
+        rests = self._rests([
+            _pe("Incline Press", "main", 75, "A1, superset with A2. Rest 75 s after each pair."),
+            _pe("Row", "main", 75, "A2, superset with A1."),
+        ])
+        assert rests["Incline Press"]["rest"] == 15
+        assert rests["Row"]["rest"] == 75
+
+    def test_pair_without_a_written_rest_is_15_s_both_ways(self):
+        rests = self._rests([
+            _pe("Wall Sit", "main", 45, "A1, alternate with A2 (calf raises) during the rest."),
+            _pe("Calf Raise", "main", 0, "A2. Do one set between each isometric round."),
+        ])
+        assert rests["Wall Sit"]["rest"] == 15
+        assert rests["Calf Raise"]["rest"] == 15
+
+    def test_superset_toggle_uses_the_text_or_15_s(self):
+        rests = self._rests([
+            _pe("SUPERSET: Curl / Pushdown", "main", 90,
+                "Rest 90 sec after completing both exercises.", superset=True),
+            _pe("Bench Press", "main", 90, ""),
+        ])
+        assert rests["SUPERSET: Curl / Pushdown"]["superset"] == 90
+        assert rests["SUPERSET: Curl / Pushdown"]["rest"] == 90
+        assert rests["Bench Press"]["superset"] == 15
+        assert rests["Bench Press"]["rest"] == 90
+
+    def test_page_clocks_carry_the_transition_rests(self, client, profile, transition_workout):
+        html = client.get("/workout/today").data.decode()
+
+        def clock(name):
+            block = html[html.index(f'data-exercise-name="{name}"'):]
+            block = block[block.index('class="btn-set-rest"'):]
+            return block[:block.index(">")]
+
+        assert 'data-rest-timer="15"' in clock("Band Pull-Aparts")
+        assert 'data-rest-timer="30"' in clock("Arm Circles")
+        assert 'data-rest-timer="15"' in clock("Step-Down")
+        assert 'data-rest-timer="75"' in clock("Leg Extension")
+        assert 'data-rest-timer="15"' in clock("Wall Calf Stretch")
+        assert 'data-rest-timer="90" data-rest-timer-recovery="60"' in clock("Bench Press")
+        assert 'data-rest-superset="15" data-rest-superset-recovery="15"' in clock("Bench Press")
+
+    def test_added_exercise_superset_is_a_transition(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        template = html[html.index('id="addedExerciseTemplate"'):]
+        assert 'data-rest-superset="15"' in template[:template.index("</table>")]
+
+    def test_clock_uses_the_superset_rest_when_the_toggle_is_on(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        body = html[html.index("function startSetRest"):]
+        body = body[:body.index("\n}\n")]
+        assert "supersetActive" in body
+        assert "restSuperset" in body
+
+    def test_rest_stats_compare_with_the_transition(self, application, profile, transition_workout):
+        for d in (1, 2, 3):
+            _rest_session(application, profile, transition_workout, [
+                ("Band Pull-Aparts", 1, 5, 100), ("Band Pull-Aparts", 2, 5, 135)], delta_days=d)
+        stats = _rest_stats(application, profile)
+        assert stats["avg_planned"] == 15
+        assert stats["avg_rest"] == 20
+
+
 class TestRestRecording:
     """Tapping a set row's clock records when the set ended (seconds on the
     workout timer). The dashboard averages the gaps between consecutive sets
