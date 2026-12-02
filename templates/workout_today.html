@@ -5,7 +5,7 @@
    suggested rest (phase_rest_seconds in app.py), shorter in a recovery phase.
    Tapping it also records the workout-timer second in rest_at (the set just
    ended), which get_rest_stats() in app.py turns into average rest. #}
-{% macro rest_clock(rest_seconds, rv=none) %}{% set tap = rv.get('rest_at') if rv else none %}<td class="rest-col"><input type="hidden" name="rest_at" value="{{ tap if tap is not none else '' }}"><button type="button" class="btn-set-rest" onclick="startSetRest(this)" data-rest-timer="{{ phase_rest_seconds(rest_seconds, None) }}" data-rest-timer-recovery="{{ phase_rest_seconds(rest_seconds, 'recovery') }}" aria-label="Start rest timer" title="Start rest timer"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9v4l2.5 2.5M9.5 2.5h5M12 2.5V5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></td>{% endmacro %}
+{% macro rest_clock(rests, rv=none) %}{% set tap = rv.get('rest_at') if rv else none %}<td class="rest-col"><input type="hidden" name="rest_at" value="{{ tap if tap is not none else '' }}"><button type="button" class="btn-set-rest" onclick="startSetRest(this)" data-rest-timer="{{ phase_rest_seconds(rests.rest, None) }}" data-rest-timer-recovery="{{ phase_rest_seconds(rests.rest, 'recovery') }}" data-rest-superset="{{ phase_rest_seconds(rests.superset, None) }}" data-rest-superset-recovery="{{ phase_rest_seconds(rests.superset, 'recovery') }}" aria-label="Start rest timer" title="Start rest timer"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9v4l2.5 2.5M9.5 2.5h5M12 2.5V5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></td>{% endmacro %}
 {# An exercise added during the workout (not in the plan). Rendered empty into
    #addedExerciseTemplate for the "+ Add Exercise" button, and with its saved
    sets when a paused workout is resumed. Same set-row fields as planned blocks. #}
@@ -54,7 +54,7 @@
                     </select>
                 </td>
                 <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes or '' }}"></td>
-                {{ rest_clock(none, rv) }}
+                {{ rest_clock(added_exercise_rests, rv) }}
             </tr>
             {% endfor %}
         </tbody>
@@ -207,7 +207,7 @@
                         </select>
                     </td>
                     <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes if rv and rv.notes else '' }}"></td>
-                    {{ rest_clock(exercise.rest_seconds, rv) }}
+                    {{ rest_clock(rest_suggestions[exercise.exercise_name], rv) }}
                 </tr>
                 {% set perf = last_perf.get(exercise.exercise_name) %}
                 {% if perf and set_num in perf['sets'] %}
@@ -321,7 +321,7 @@
                         </select>
                     </td>
                     <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes if rv and rv.notes else '' }}"></td>
-                    {{ rest_clock(exercise.rest_seconds, rv) }}
+                    {{ rest_clock(rest_suggestions[exercise.exercise_name], rv) }}
                 </tr>
                 {% set perf = last_perf.get(exercise.exercise_name) %}
                 {% if perf and set_num in perf['sets'] %}
@@ -457,7 +457,7 @@
                         </select>
                     </td>
                     <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes if rv and rv.notes else '' }}"></td>
-                    {{ rest_clock(exercise.rest_seconds, rv) }}
+                    {{ rest_clock(rest_suggestions[exercise.exercise_name], rv) }}
                 </tr>
                 {% set perf = last_perf.get(exercise.exercise_name) %}
                 {% if perf and set_num in perf['sets'] %}
@@ -700,7 +700,13 @@ const REST_TIMER = {{ {"recoveryPhases": recovery_phases} | tojson }};
 function startSetRest(btn) {
     const phase = document.querySelector('select[name="phase_name"]');
     const recovery = phase && REST_TIMER.recoveryPhases.indexOf(phase.value) !== -1;
-    const seconds = parseInt(recovery ? btn.dataset.restTimerRecovery : btn.dataset.restTimer, 10);
+    // A block toggled to Superset rests only for the changeover (15 s) unless
+    // its notes give a rest; see planned_rests() in app.py.
+    const block = btn.closest('.exercise-block');
+    const superset = block && block.dataset.supersetActive === 'true';
+    const d = btn.dataset;
+    const seconds = parseInt(superset ? (recovery ? d.restSupersetRecovery : d.restSuperset)
+                                      : (recovery ? d.restTimerRecovery : d.restTimer), 10);
     if (seconds > 0) startRest(seconds);
     // Record when this set ended, on the workout timer (so pauses don't count).
     // A second tap on the same row replaces the first.

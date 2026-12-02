@@ -401,6 +401,91 @@ def phase_rest_seconds(rest_seconds, phase_type):
     return min(rest, max(30, int(round(rest * 2 / 3 / 15.0)) * 15))
 
 
+TRANSITION_REST_SECONDS = 15  # warm-up, cool-down and superset changeovers
+
+_REST_DURATION = (r"\brest\s+(?:for\s+|of\s+|about\s+)?"
+                  r"(?:(\d+):(\d{2})|(\d+)\s*(s|secs?|seconds?|mins?|minutes?)\b)")
+_PAIR_REST = re.compile(r"^\s*after\s+(?:the\s+|each\s+)?(?:pair|both|completing|superset|round)", re.I)
+_SUPERSET_LABEL = re.compile(r"^\s*([A-Z])(\d)\b")
+
+
+def rest_from_text(text):
+    """A rest written in an exercise's notes, as (seconds, after_pair), or None.
+
+    "Rest 75 s after the pair." -> (75, True); "Rest 30 s between rounds." ->
+    (30, False). A rest inside a set ("hit failure, rest 15 sec, continue",
+    rest-pause) is not a rest between sets, so a sentence that mentions
+    failure or rest-pause is skipped."""
+    for sentence in re.split(r"(?<=[.!?;])\s+", text or ""):
+        if re.search(r"failure|rest-pause", sentence, re.I):
+            continue
+        m = re.search(_REST_DURATION, sentence, re.I)
+        if not m:
+            continue
+        if m.group(1):
+            seconds = int(m.group(1)) * 60 + int(m.group(2))
+        else:
+            seconds = int(m.group(3)) * (60 if m.group(4).lower().startswith("m") else 1)
+        if seconds <= 0:
+            continue
+        return seconds, bool(_PAIR_REST.match(sentence[m.end():]))
+    return None
+
+
+def planned_rests(exercises):
+    """{exercise name: {"rest": s, "superset": s}}: what each set row's clock
+    starts, before the recovery-phase cut, with the Superset toggle off and on.
+
+    - Warm-up and cool-down: a 15 s transition unless the notes give a rest.
+    - Superset: 15 s from one exercise to the next. After the last exercise of
+      a pair (labelled A1/A2 in the notes, a "go straight into" first half, a
+      combined "SUPERSET:" block, or any block toggled to Superset), the rest
+      written in the notes of either half ("Rest 75 s after the pair"), else 15 s.
+    - Other main exercises: the planned rest_seconds (90 s when none)."""
+    texts = {e.exercise_name: rest_from_text(e.notes) for e in exercises}
+    labels = {}
+    for e in exercises:
+        m = _SUPERSET_LABEL.match(e.notes or "")
+        if m:
+            labels[e.exercise_name] = (m.group(1), int(m.group(2)))
+    group_last = {}
+    for letter, number in labels.values():
+        group_last[letter] = max(number, group_last.get(letter, 0))
+
+    def pair_rest(letter):
+        for name, (other_letter, _) in labels.items():
+            if other_letter == letter and texts[name]:
+                return texts[name][0]
+        return None
+
+    rests = {}
+    for e in exercises:
+        text = texts[e.exercise_name]
+        label = labels.get(e.exercise_name)
+        straight_on = re.search(r"go straight into|immediately followed by", e.notes or "", re.I)
+        if label and label[1] < group_last[label[0]]:
+            superset = TRANSITION_REST_SECONDS            # on to the next exercise of the pair
+        elif label:
+            superset = pair_rest(label[0]) or TRANSITION_REST_SECONDS
+        elif straight_on and not (text and text[1]):
+            superset = TRANSITION_REST_SECONDS
+        else:
+            superset = (text[0] if text else None) or TRANSITION_REST_SECONDS
+
+        in_pair = bool(label or straight_on or e.exercise_name.upper().startswith("SUPERSET"))
+        if in_pair:
+            rest = superset
+        elif e.exercise_type in ("warmup", "cooldown"):
+            rest = text[0] if text else TRANSITION_REST_SECONDS
+        else:
+            rest = int(e.rest_seconds or 0) or REST_FALLBACK_SECONDS
+        rests[e.exercise_name] = {"rest": rest, "superset": superset}
+    return rests
+
+
+ADDED_EXERCISE_RESTS = {"rest": REST_FALLBACK_SECONDS, "superset": TRANSITION_REST_SECONDS}
+
+
 def _trainer_phase(profile, planned_workout, phase_name=None):
     """The plan phase this workout belongs to, for the trainer prompt, or None
     when the plan has no phases.
@@ -1313,9 +1398,14 @@ def get_rest_stats(user_id):
     for ws in sessions:
         planned_rest = {}
         phase_type = None
+        try:
+            supersets = set(json.loads(ws.superset_exercises or "[]"))
+        except ValueError:
+            supersets = set()
         if ws.planned_workout:
-            planned_rest = {pe.exercise_name: pe.rest_seconds for pe in
-                            PlannedExercise.query.filter_by(planned_workout_id=ws.planned_workout_id)}
+            planned_rest = {name: r["superset" if name in supersets else "rest"]
+                            for name, r in planned_rests(PlannedExercise.query.filter_by(
+                                planned_workout_id=ws.planned_workout_id).all()).items()}
             plan = ws.planned_workout.plan
             if plan is not None:
                 if plan.id not in phase_types_by_plan:
@@ -2390,6 +2480,7 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
         planned_workout_id=planned_workout.id
     ).order_by(PlannedExercise.order_index).all()
 
+    rest_suggestions = planned_rests(all_exercises)  # before resume drops any
     warmup = [e for e in all_exercises if e.exercise_type == "warmup"]
     main = [e for e in all_exercises if e.exercise_type == "main"]
     cooldown = [e for e in all_exercises if e.exercise_type == "cooldown"]
@@ -2525,6 +2616,8 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
         overall_feeling=overall_feeling,
         session_notes=session_notes,
         superset_exercises=superset_exercises,
+        rest_suggestions=rest_suggestions,
+        added_exercise_rests=ADDED_EXERCISE_RESTS,
         plan_phases=plan_phases,
         recovery_phases=recovery_phases,
         selected_phase_name=selected_phase_name,
