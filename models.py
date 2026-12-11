@@ -146,7 +146,7 @@ class LoggedSet(db.Model):
     reps_completed = db.Column(db.Integer)
     weight_b = db.Column(db.Float, nullable=True)
     reps_b = db.Column(db.Integer, nullable=True)
-    rpe = db.Column(db.Integer)
+    rpe = db.Column(db.Float)  # 1-10 with half steps 7.5/8.5/9.5 (SQLite stores them fine in the old INTEGER column)
     notes = db.Column(db.Text)
     # Seconds on the workout timer when this set's rest clock was tapped (the set
     # had just ended); null when it wasn't tapped. get_rest_stats() in app.py

@@ -4637,7 +4637,9 @@ class TestHalfStepRPE:
     def test_resumed_workout_keeps_half_step_selected(self, client, application, profile, active_plan):
         form = self._form(application, ["9.5"])
         client.post("/workout/pause", data=form)
-        html = client.get("/workout/today").data.decode()
+        with application.app_context():
+            ws_id = WorkoutSession.query.one().id
+        html = client.get(f"/workout/resume/{ws_id}").data.decode()
         assert '<option value="9.5" selected' in html
 
     def test_estimated_strength_uses_half_step_reserve(self):
