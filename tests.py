@@ -4610,11 +4610,12 @@ class TestHalfStepRPE:
 
     def test_dropdown_offers_half_steps_in_order(self, client, profile, active_plan):
         html = client.get("/workout/today").data.decode()
-        select = html[html.index('<select name="rpe"'):]
-        select = select[:select.index("</select>")]
-        values = [v.split('"')[0] for v in select.split('value="')[1:]]
-        assert values == ["", "1", "2", "3", "4", "5", "6", "7", "7.5", "8", "8.5",
-                          "9", "9.5", "10"]
+        menu = html[html.index('id="rpeMenu"'):]
+        menu = menu[:menu.index("</div>")]
+        values = [v.split('"')[0] for v in menu.split('data-value="')[1:]]
+        # Highest first, so the values used most (7-10) are at the top on a phone.
+        assert values == ["10", "9.5", "9", "8.5", "8", "7.5", "7", "6", "5", "4",
+                          "3", "2", "1", ""]
 
     def test_half_step_rpe_is_saved(self, client, application, profile, active_plan):
         client.post("/workout/log", data=self._form(application, ["7.5", "8.5", "9.5"]))
@@ -4640,7 +4641,7 @@ class TestHalfStepRPE:
         with application.app_context():
             ws_id = WorkoutSession.query.one().id
         html = client.get(f"/workout/resume/{ws_id}").data.decode()
-        assert '<option value="9.5" selected' in html
+        assert re.search(r'<input[^>]*name="rpe"[^>]*value="9.5"', html)
 
     def test_estimated_strength_uses_half_step_reserve(self):
         # RPE 8.5 leaves 1.5 reps in reserve: 100 x (1 + 9.5 / 30)
@@ -4656,38 +4657,54 @@ class TestHalfStepRPE:
 
 
 class TestRPEEntry:
-    """Tim (2026-12-11): the RPE dropdown shows what each value means (RIR
-    scale) but stores only the number, and typing "7.5" lands on 7.5."""
+    """Tim (2026-12-11): typing "7.5" into the RPE dropdown didn't work, and a
+    dropdown sized to its longest description was far too wide. RPE is now a
+    narrow text box that shows only the number, with its own pick list
+    (#rpeMenu) that shows each value's meaning; only the number is stored."""
 
-    def _rpe_select(self, client):
-        html = client.get("/workout/today").data.decode()
-        select = html[html.index('<select name="rpe"'):]
-        return html, select[:select.index("</select>")]
+    def _page(self, client):
+        return client.get("/workout/today").data.decode()
 
-    def test_options_describe_each_value(self, client, profile, active_plan):
-        _, select = self._rpe_select(client)
+    def _menu(self, html):
+        menu = html[html.index('id="rpeMenu"'):]
+        return menu[:menu.index("</div>")]
+
+    def test_rpe_is_a_narrow_typed_box_not_a_select(self, client, profile, active_plan):
+        html = self._page(client)
+        assert '<select name="rpe"' not in html
+        boxes = re.findall(r'<input[^>]*name="rpe"[^>]*>', html)
+        assert boxes
+        for box in boxes:
+            assert 'type="text"' in box and 'inputmode="decimal"' in box
+            assert 'class="rpe-input"' in box and 'autocomplete="off"' in box
+
+    def test_one_pick_list_describes_each_value(self, client, profile, active_plan):
+        html = self._page(client)
+        assert html.count('id="rpeMenu"') == 1
+        menu = self._menu(html)
         for value, words in [("10", "max effort"), ("9.5", "no more reps"), ("9", "1 rep left"),
                              ("8.5", "maybe 2 left"), ("8", "2 reps left"), ("7.5", "maybe 3 left"),
                              ("7", "3 reps left"), ("6", "4-6 left"), ("2", "warm-up")]:
-            opt = select[select.index(f'<option value="{value}"'):]
-            opt = opt[:opt.index("</option>")]
-            assert words in opt, (value, opt)
+            item = menu[menu.index(f'data-value="{value}"'):]
+            item = item[:item.index("</button>")]
+            assert words in item, (value, item)
 
-    def test_values_stay_plain_numbers(self, client, profile, active_plan):
-        _, select = self._rpe_select(client)
-        values = [v.split('"')[0] for v in select.split('value="')[1:]]
-        assert values == ["", "1", "2", "3", "4", "5", "6", "7", "7.5", "8", "8.5",
-                          "9", "9.5", "10"]
+    def test_pick_list_is_outside_the_form(self, client, profile, active_plan):
+        html = self._page(client)
+        form_end = html.index("</form>", html.index('id="workoutForm"'))
+        assert html.index('id="rpeMenu"') > form_end
 
-    def test_each_option_carries_its_short_label(self, client, profile, active_plan):
-        _, select = self._rpe_select(client)
-        assert 'data-short="7.5"' in select and 'data-short="10"' in select
+    def test_typed_entry_script(self, client, profile, active_plan):
+        html = self._page(client)
+        for fn in ("function openRpeMenu(", "function commitRpeInput(", "function snapRpe("):
+            assert fn in html
+        assert "function rpeTypeAhead(" not in html
 
-    def test_select_is_wired_for_typed_entry(self, client, profile, active_plan):
-        html, select = self._rpe_select(client)
-        assert 'class="rpe-select"' in select
-        assert "function rpeTypeAhead(" in html
-        assert "function compactRpeSelect(" in html
+    def test_box_is_narrow(self):
+        css = open(os.path.join(os.path.dirname(flask_app.__file__), "static", "style.css")).read()
+        rule = css[css.index(".log-table input.rpe-input"):]
+        rule = rule[:rule.index("}")]
+        assert "width: 3.5rem" in rule and "min-width: 0" in rule
 
     def test_rpe_choices_have_descriptions(self):
         assert [v for v, _ in flask_app.RPE_DESCRIPTIONS] == flask_app.RPE_CHOICES
