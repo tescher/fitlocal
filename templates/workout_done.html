@@ -47,7 +47,7 @@
                 <td>{{ s.weight_lbs or '-' }}</td>
                 <td>{{ s.reps_completed or '-' }}</td>
                 {% if has_superset %}<td>{{ s.weight_b or '-' }}</td><td>{{ s.reps_b or '-' }}</td>{% endif %}
-                <td>{{ s.rpe or '-' }}</td>
+                <td>{{ s.rpe | rpe if s.rpe else '-' }}</td>
             </tr>
             {% endfor %}
         </tbody>

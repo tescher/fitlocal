@@ -4588,3 +4588,68 @@ class TestRestTrendChartNeedsTwoWorkouts:
         assert "<circle" not in svg   # a circle stretches with preserveAspectRatio="none"
         dot = svg[svg.index('class="rest-dot"'):]
         assert 'vector-effect="non-scaling-stroke"' in dot[:dot.index(">")]
+
+
+class TestHalfStepRPE:
+    """Tim (2026-12-11): the RPE dropdown also offers 7.5, 8.5 and 9.5
+    (RIR-based scale: 9.5 = no more reps, 8.5 = maybe 2 left, 7.5 = maybe 3)."""
+
+    def _form(self, application, rpes):
+        items = [("overall_feeling", "4"), ("session_notes", "")]
+        with application.app_context():
+            pw = PlannedWorkout.query.filter_by(day_of_week="Workout A").first()
+            items.append(("planned_workout_id", str(pw.id)))
+        for i, rpe in enumerate(rpes, start=1):
+            items += [("exercise_name", "Bench Press"), ("set_number", str(i)),
+                      ("weight", "135"), ("reps", "8"), ("rpe", rpe), ("set_notes", "")]
+        return MultiDict(items)
+
+    def _saved_rpes(self, application):
+        with application.app_context():
+            return [s.rpe for s in LoggedSet.query.order_by(LoggedSet.set_number).all()]
+
+    def test_dropdown_offers_half_steps_in_order(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        select = html[html.index('<select name="rpe">'):]
+        select = select[:select.index("</select>")]
+        values = [v.split('"')[0] for v in select.split('value="')[1:]]
+        assert values == ["", "1", "2", "3", "4", "5", "6", "7", "7.5", "8", "8.5",
+                          "9", "9.5", "10"]
+
+    def test_half_step_rpe_is_saved(self, client, application, profile, active_plan):
+        client.post("/workout/log", data=self._form(application, ["7.5", "8.5", "9.5"]))
+        assert self._saved_rpes(application) == [7.5, 8.5, 9.5]
+
+    def test_out_of_range_or_off_scale_rpe_is_dropped(self, client, application, profile, active_plan):
+        client.post("/workout/log", data=self._form(application, ["11", "0", "8.3", "abc"]))
+        assert self._saved_rpes(application) == [None, None, None, None]
+
+    def test_session_detail_shows_half_and_whole_steps_cleanly(self, client, application,
+                                                                profile, active_plan):
+        client.post("/workout/log", data=self._form(application, ["8.5", "8"]))
+        with application.app_context():
+            sid = WorkoutSession.query.first().id
+        html = client.get(f"/history/{sid}").data.decode()
+        assert "<td>8.5</td>" in html
+        assert "<td>8</td>" in html
+        assert "8.0" not in html
+
+    def test_resumed_workout_keeps_half_step_selected(self, client, application, profile, active_plan):
+        form = self._form(application, ["9.5"])
+        client.post("/workout/pause", data=form)
+        with application.app_context():
+            ws_id = WorkoutSession.query.one().id
+        html = client.get(f"/workout/resume/{ws_id}").data.decode()
+        assert '<option value="9.5" selected' in html
+
+    def test_estimated_strength_uses_half_step_reserve(self):
+        # RPE 8.5 leaves 1.5 reps in reserve: 100 x (1 + 9.5 / 30)
+        assert flask_app.estimated_strength(100, 8, 8.5) == pytest.approx(100 * (1 + 9.5 / 30))
+
+    def test_trainer_prompt_formats_half_and_whole_steps(self):
+        recent = [{"date": date.today(), "sets": {
+            1: {"weight": 135.0, "reps": 10, "rpe": 8.5},
+            2: {"weight": 135.0, "reps": 9, "rpe": 8.0}}}]
+        text = flask_app._format_recent_performance(recent)
+        assert "@RPE 8.5" in text and "@RPE 8," not in text
+        assert text.endswith("@RPE 8")

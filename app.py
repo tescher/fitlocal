@@ -359,7 +359,7 @@ def _format_recent_performance(recent):
             text = (f"{s['weight']:g} lbs x {s['reps'] or 0}" if s["weight"]
                     else f"bodyweight x {s['reps'] or 0}")
             if s["rpe"]:
-                text += f" @RPE {s['rpe']}"
+                text += f" @RPE {rpe_filter(s['rpe'])}"
             sets.append(text)
         sessions.append(f"{sess['date'].strftime('%b %d')}: " + ", ".join(sets))
     return "; ".join(sessions)
@@ -1530,6 +1530,37 @@ KEY_LIFT_MIN_SESSIONS = 3
 KEY_LIFT_BEST_OF_WEEKS = 4
 
 
+# RPE dropdown values: whole steps plus the RIR-based half steps near failure
+# (7.5 = maybe 3 reps left, 8.5 = maybe 2, 9.5 = no more reps but a little
+# more weight possible) (Tim, 2026-12-11).
+RPE_CHOICES = [1, 2, 3, 4, 5, 6, 7, 7.5, 8, 8.5, 9, 9.5, 10]
+
+
+def parse_rpe(value):
+    """A posted RPE as a number on the RPE_CHOICES scale, or None."""
+    try:
+        rpe = float(value)
+    except (TypeError, ValueError):
+        return None
+    return rpe if rpe in RPE_CHOICES else None
+
+
+@app.template_filter("rpe")
+def rpe_filter(value):
+    """An RPE without a trailing .0: 8.0 -> '8', 8.5 -> '8.5'."""
+    if value is None or value == "":
+        return ""
+    try:
+        return f"{float(value):g}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+@app.context_processor
+def _rpe_choices():
+    return {"rpe_choices": RPE_CHOICES}
+
+
 @app.template_filter("mmss")
 def mmss_filter(seconds):
     """Whole seconds as m:ss, e.g. 113 -> 1:53."""
@@ -1756,7 +1787,7 @@ def get_key_lifts(user_id, plan):
         if weighted:
             top_set = f"{_fmt_lbs(top.weight_lbs)} lb × {top.reps_completed}"
             if top.rpe:
-                top_set += f" @ RPE {top.rpe}"
+                top_set += f" @ RPE {rpe_filter(top.rpe)}"
         else:
             top_set = f"best set {top.reps_completed} reps"
         switch_at = None
@@ -2404,10 +2435,7 @@ def _build_logged_sets(session_id, exercise_names, set_numbers, weights, reps, r
 
         rpe_val = None
         if i < len(rpes) and rpes[i]:
-            try:
-                rpe_val = int(rpes[i])
-            except ValueError:
-                pass
+            rpe_val = parse_rpe(rpes[i])
 
         if skip_empty and weight_val is None and reps_val is None:
             continue

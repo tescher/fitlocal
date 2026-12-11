@@ -48,7 +48,7 @@
                 <td>
                     <select name="rpe">
                         <option value="">-</option>
-                        {% for r in range(1, 11) %}
+                        {% for r in rpe_choices %}
                         <option value="{{ r }}" {{ 'selected' if rv.rpe == r else '' }}>{{ r }}</option>
                         {% endfor %}
                     </select>
@@ -201,7 +201,7 @@
                     <td>
                         <select name="rpe">
                             <option value="">-</option>
-                            {% for r in range(1, 11) %}
+                            {% for r in rpe_choices %}
                             <option value="{{ r }}" {{ 'selected' if rv and rv.rpe == r else '' }}>{{ r }}</option>
                             {% endfor %}
                         </select>
@@ -227,7 +227,7 @@
                     <td class="last-time-val">{{ s['reps'] if s['reps'] else '—' }}</td>
                     <td class="last-time-val superset-col" style="{{ '' if is_superset else 'display:none' }}">{{ (s['weight_b']|string + ' lbs') if s.get('weight_b') else '—' }}</td>
                     <td class="last-time-val superset-col" style="{{ '' if is_superset else 'display:none' }}">{{ s.get('reps_b') if s.get('reps_b') else '—' }}</td>
-                    <td class="last-time-val">{{ s['rpe'] if s['rpe'] else '—' }}</td>
+                    <td class="last-time-val">{{ s['rpe'] | rpe if s['rpe'] else '—' }}</td>
                     <td class="last-time-val">{{ s['notes'] if s['notes'] else '' }}</td>
                 </tr>
                 {% if has_history %}
@@ -237,7 +237,7 @@
                             {% for entry in hist_ns.items %}
                             <div class="hist-row">
                                 <span class="hist-date">{{ entry.d }}</span>
-                                <span class="hist-vals">{{ (entry.w|string + ' lbs') if entry.w else '—' }} × {{ entry.r if entry.r else '—' }} reps{% if entry.rpe %} · RPE {{ entry.rpe }}{% endif %}{% if entry.n %} · {{ entry.n }}{% endif %}</span>
+                                <span class="hist-vals">{{ (entry.w|string + ' lbs') if entry.w else '—' }} × {{ entry.r if entry.r else '—' }} reps{% if entry.rpe %} · RPE {{ entry.rpe | rpe }}{% endif %}{% if entry.n %} · {{ entry.n }}{% endif %}</span>
                             </div>
                             {% endfor %}
                         </div>
@@ -315,7 +315,7 @@
                     <td>
                         <select name="rpe">
                             <option value="">-</option>
-                            {% for r in range(1, 11) %}
+                            {% for r in rpe_choices %}
                             <option value="{{ r }}" {{ 'selected' if rv and rv.rpe == r else '' }}>{{ r }}</option>
                             {% endfor %}
                         </select>
@@ -341,7 +341,7 @@
                     <td class="last-time-val">{{ s['reps'] if s['reps'] else '—' }}</td>
                     <td class="last-time-val superset-col" style="{{ '' if is_superset else 'display:none' }}">{{ (s['weight_b']|string + ' lbs') if s.get('weight_b') else '—' }}</td>
                     <td class="last-time-val superset-col" style="{{ '' if is_superset else 'display:none' }}">{{ s.get('reps_b') if s.get('reps_b') else '—' }}</td>
-                    <td class="last-time-val">{{ s['rpe'] if s['rpe'] else '—' }}</td>
+                    <td class="last-time-val">{{ s['rpe'] | rpe if s['rpe'] else '—' }}</td>
                     <td class="last-time-val">{{ s['notes'] if s['notes'] else '' }}</td>
                 </tr>
                 {% if has_history %}
@@ -351,7 +351,7 @@
                             {% for entry in hist_ns.items %}
                             <div class="hist-row">
                                 <span class="hist-date">{{ entry.d }}</span>
-                                <span class="hist-vals">{{ (entry.w|string + ' lbs') if entry.w else '—' }} × {{ entry.r if entry.r else '—' }} reps{% if entry.rpe %} · RPE {{ entry.rpe }}{% endif %}{% if entry.n %} · {{ entry.n }}{% endif %}</span>
+                                <span class="hist-vals">{{ (entry.w|string + ' lbs') if entry.w else '—' }} × {{ entry.r if entry.r else '—' }} reps{% if entry.rpe %} · RPE {{ entry.rpe | rpe }}{% endif %}{% if entry.n %} · {{ entry.n }}{% endif %}</span>
                             </div>
                             {% endfor %}
                         </div>
@@ -451,7 +451,7 @@
                     <td>
                         <select name="rpe">
                             <option value="">-</option>
-                            {% for r in range(1, 11) %}
+                            {% for r in rpe_choices %}
                             <option value="{{ r }}" {{ 'selected' if rv and rv.rpe == r else '' }}>{{ r }}</option>
                             {% endfor %}
                         </select>
@@ -477,7 +477,7 @@
                     <td class="last-time-val">{{ s['reps'] if s['reps'] else '—' }}</td>
                     <td class="last-time-val superset-col" style="{{ '' if is_superset else 'display:none' }}">{{ (s['weight_b']|string + ' lbs') if s.get('weight_b') else '—' }}</td>
                     <td class="last-time-val superset-col" style="{{ '' if is_superset else 'display:none' }}">{{ s.get('reps_b') if s.get('reps_b') else '—' }}</td>
-                    <td class="last-time-val">{{ s['rpe'] if s['rpe'] else '—' }}</td>
+                    <td class="last-time-val">{{ s['rpe'] | rpe if s['rpe'] else '—' }}</td>
                     <td class="last-time-val">{{ s['notes'] if s['notes'] else '' }}</td>
                 </tr>
                 {% if has_history %}
@@ -487,7 +487,7 @@
                             {% for entry in hist_ns.items %}
                             <div class="hist-row">
                                 <span class="hist-date">{{ entry.d }}</span>
-                                <span class="hist-vals">{{ (entry.w|string + ' lbs') if entry.w else '—' }} × {{ entry.r if entry.r else '—' }} reps{% if entry.rpe %} · RPE {{ entry.rpe }}{% endif %}{% if entry.n %} · {{ entry.n }}{% endif %}</span>
+                                <span class="hist-vals">{{ (entry.w|string + ' lbs') if entry.w else '—' }} × {{ entry.r if entry.r else '—' }} reps{% if entry.rpe %} · RPE {{ entry.rpe | rpe }}{% endif %}{% if entry.n %} · {{ entry.n }}{% endif %}</span>
                             </div>
                             {% endfor %}
                         </div>
