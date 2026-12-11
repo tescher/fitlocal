@@ -4656,38 +4656,59 @@ class TestHalfStepRPE:
 
 
 class TestRPEEntry:
-    """Tim (2026-12-11): the RPE dropdown shows what each value means (RIR
-    scale) but stores only the number, and typing "7.5" lands on 7.5."""
+    """Tim (2026-12-11): RPE is a narrow box that shows only the number and
+    takes typed "7.5"/"8.5" directly; a picker list under it shows what each
+    value means (RIR scale). Only the number is stored. A native <select>
+    couldn't do either: it sizes to its widest option and eats typed ".".
+    """
 
-    def _rpe_select(self, client):
-        html = client.get("/workout/today").data.decode()
-        select = html[html.index('<select name="rpe"'):]
-        return html, select[:select.index("</select>")]
+    def _page(self, client):
+        return client.get("/workout/today").data.decode()
 
-    def test_options_describe_each_value(self, client, profile, active_plan):
-        _, select = self._rpe_select(client)
+    def _rpe_inputs(self, html):
+        parts = html.split('name="rpe"')[1:]
+        return ['<input ' + p[:p.index(">")] for p in parts]
+
+    def test_rpe_is_a_typed_number_box_not_a_select(self, client, profile, active_plan):
+        html = self._page(client)
+        assert '<select name="rpe"' not in html
+        boxes = self._rpe_inputs(html)
+        assert boxes
+        for box in boxes:
+            assert 'type="text"' in box and 'class="rpe-input"' in box, box
+            assert 'inputmode="decimal"' in box and 'maxlength="3"' in box, box
+            assert 'autocomplete="off"' in box, box
+
+    def test_picker_lists_each_value_with_its_meaning(self, client, profile, active_plan):
+        html = self._page(client)
+        menu = html[html.index('id="rpe-menu"'):]
+        menu = menu[:menu.index("</ul>")]
+        values = [v.split('"')[0] for v in menu.split('data-value="')[1:]]
+        assert values == ["1", "2", "3", "4", "5", "6", "7", "7.5", "8", "8.5",
+                          "9", "9.5", "10"]
         for value, words in [("10", "max effort"), ("9.5", "no more reps"), ("9", "1 rep left"),
                              ("8.5", "maybe 2 left"), ("8", "2 reps left"), ("7.5", "maybe 3 left"),
                              ("7", "3 reps left"), ("6", "4-6 left"), ("2", "warm-up")]:
-            opt = select[select.index(f'<option value="{value}"'):]
-            opt = opt[:opt.index("</option>")]
-            assert words in opt, (value, opt)
+            item = menu[menu.index(f'data-value="{value}"'):]
+            item = item[:item.index("</li>")]
+            assert words in item, (value, item)
 
-    def test_values_stay_plain_numbers(self, client, profile, active_plan):
-        _, select = self._rpe_select(client)
-        values = [v.split('"')[0] for v in select.split('value="')[1:]]
-        assert values == ["", "1", "2", "3", "4", "5", "6", "7", "7.5", "8", "8.5",
-                          "9", "9.5", "10"]
+    def test_box_is_narrow(self, client):
+        css = client.get("/static/style.css").data.decode()
+        rule = css[css.index(".log-table input.rpe-input"):]
+        rule = rule[:rule.index("}")]
+        assert "width: 3.5em" in rule, rule
 
-    def test_each_option_carries_its_short_label(self, client, profile, active_plan):
-        _, select = self._rpe_select(client)
-        assert 'data-short="7.5"' in select and 'data-short="10"' in select
+    def test_entry_script_is_wired(self, client, profile, active_plan):
+        html = self._page(client)
+        assert "function openRpeMenu(" in html
+        assert "function normalizeRpe(" in html
+        assert "rpeTypeAhead" not in html and "compactRpeSelect" not in html
 
-    def test_select_is_wired_for_typed_entry(self, client, profile, active_plan):
-        html, select = self._rpe_select(client)
-        assert 'class="rpe-select"' in select
-        assert "function rpeTypeAhead(" in html
-        assert "function compactRpeSelect(" in html
+    def test_saved_value_shows_without_trailing_zero(self):
+        import pathlib
+        src = pathlib.Path(flask_app.app.root_path, "templates", "workout_today.html").read_text(encoding="utf-8")
+        assert "rv.rpe | rpe" in src
 
     def test_rpe_choices_have_descriptions(self):
         assert [v for v, _ in flask_app.RPE_DESCRIPTIONS] == flask_app.RPE_CHOICES
