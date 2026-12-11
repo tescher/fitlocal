@@ -4608,14 +4608,6 @@ class TestHalfStepRPE:
         with application.app_context():
             return [s.rpe for s in LoggedSet.query.order_by(LoggedSet.set_number).all()]
 
-    def test_dropdown_offers_half_steps_in_order(self, client, profile, active_plan):
-        html = client.get("/workout/today").data.decode()
-        select = html[html.index('<select name="rpe"'):]
-        select = select[:select.index("</select>")]
-        values = [v.split('"')[0] for v in select.split('value="')[1:]]
-        assert values == ["", "1", "2", "3", "4", "5", "6", "7", "7.5", "8", "8.5",
-                          "9", "9.5", "10"]
-
     def test_half_step_rpe_is_saved(self, client, application, profile, active_plan):
         client.post("/workout/log", data=self._form(application, ["7.5", "8.5", "9.5"]))
         assert self._saved_rpes(application) == [7.5, 8.5, 9.5]
@@ -4634,13 +4626,14 @@ class TestHalfStepRPE:
         assert "<td>8</td>" in html
         assert "8.0" not in html
 
-    def test_resumed_workout_keeps_half_step_selected(self, client, application, profile, active_plan):
-        form = self._form(application, ["9.5"])
+    def test_resumed_workout_keeps_half_and_whole_steps(self, client, application, profile, active_plan):
+        form = self._form(application, ["9.5", "8"])
         client.post("/workout/pause", data=form)
         with application.app_context():
             ws_id = WorkoutSession.query.one().id
         html = client.get(f"/workout/resume/{ws_id}").data.decode()
-        assert '<option value="9.5" selected' in html
+        assert 'aria-label="RPE" value="9.5"' in html
+        assert 'aria-label="RPE" value="8"' in html
 
     def test_estimated_strength_uses_half_step_reserve(self):
         # RPE 8.5 leaves 1.5 reps in reserve: 100 x (1 + 9.5 / 30)
@@ -4666,8 +4659,12 @@ class TestRPEEntry:
         return client.get("/workout/today").data.decode()
 
     def _rpe_inputs(self, html):
-        parts = html.split('name="rpe"')[1:]
-        return ['<input ' + p[:p.index(">")] for p in parts]
+        boxes, at = [], html.find('name="rpe"')
+        while at >= 0:
+            start = html.rfind("<input", 0, at)
+            boxes.append(html[start:html.index(">", at) + 1])
+            at = html.find('name="rpe"', at + 1)
+        return boxes
 
     def test_rpe_is_a_typed_number_box_not_a_select(self, client, profile, active_plan):
         html = self._page(client)
@@ -4684,8 +4681,9 @@ class TestRPEEntry:
         menu = html[html.index('id="rpe-menu"'):]
         menu = menu[:menu.index("</ul>")]
         values = [v.split('"')[0] for v in menu.split('data-value="')[1:]]
-        assert values == ["1", "2", "3", "4", "5", "6", "7", "7.5", "8", "8.5",
-                          "9", "9.5", "10"]
+        # Hardest first, so the values used most sit right under the box
+        assert values == ["10", "9.5", "9", "8.5", "8", "7.5", "7", "6", "5", "4",
+                          "3", "2", "1"]
         for value, words in [("10", "max effort"), ("9.5", "no more reps"), ("9", "1 rep left"),
                              ("8.5", "maybe 2 left"), ("8", "2 reps left"), ("7.5", "maybe 3 left"),
                              ("7", "3 reps left"), ("6", "4-6 left"), ("2", "warm-up")]:
@@ -4695,7 +4693,7 @@ class TestRPEEntry:
 
     def test_box_is_narrow(self, client):
         css = client.get("/static/style.css").data.decode()
-        rule = css[css.index(".log-table input.rpe-input"):]
+        rule = css[css.index("input.rpe-input {"):]
         rule = rule[:rule.index("}")]
         assert "width: 3.5em" in rule, rule
 
@@ -4704,11 +4702,6 @@ class TestRPEEntry:
         assert "function openRpeMenu(" in html
         assert "function normalizeRpe(" in html
         assert "rpeTypeAhead" not in html and "compactRpeSelect" not in html
-
-    def test_saved_value_shows_without_trailing_zero(self):
-        import pathlib
-        src = pathlib.Path(flask_app.app.root_path, "templates", "workout_today.html").read_text(encoding="utf-8")
-        assert "rv.rpe | rpe" in src
 
     def test_rpe_choices_have_descriptions(self):
         assert [v for v, _ in flask_app.RPE_DESCRIPTIONS] == flask_app.RPE_CHOICES
