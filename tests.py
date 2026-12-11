@@ -4613,8 +4613,9 @@ class TestHalfStepRPE:
         menu = html[html.index('id="rpeMenu"'):]
         menu = menu[:menu.index("</div>")]
         values = [v.split('"')[0] for v in menu.split('data-value="')[1:]]
-        assert values == ["1", "2", "3", "4", "5", "6", "7", "7.5", "8", "8.5",
-                          "9", "9.5", "10", ""]
+        # Highest first, so the values used most (7-10) are at the top on a phone.
+        assert values == ["10", "9.5", "9", "8.5", "8", "7.5", "7", "6", "5", "4",
+                          "3", "2", "1", ""]
 
     def test_half_step_rpe_is_saved(self, client, application, profile, active_plan):
         client.post("/workout/log", data=self._form(application, ["7.5", "8.5", "9.5"]))

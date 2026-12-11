@@ -46,12 +46,7 @@
                 <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="weight_b" step="0.5" min="0" placeholder="0" {% if rv.weight_b is defined and rv.weight_b is not none %}value="{{ rv.weight_b }}"{% endif %}></td>
                 <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="reps_b" min="0" placeholder="0" {% if rv.reps_b is defined and rv.reps_b is not none %}value="{{ rv.reps_b }}"{% endif %}></td>
                 <td>
-                    <select name="rpe" class="rpe-select" title="RPE: type 7.5 or pick">
-                        <option value="">-</option>
-                        {% for r, desc in rpe_descriptions %}
-                        <option value="{{ r }}" {{ 'selected' if rv.rpe == r else '' }} data-short="{{ r }}" data-label="{{ r }} · {{ desc }}">{{ r }} · {{ desc }}</option>
-                        {% endfor %}
-                    </select>
+                    <input type="text" name="rpe" class="rpe-input" inputmode="decimal" autocomplete="off" maxlength="3" placeholder="-" aria-label="RPE" {% if rv.rpe %}value="{{ rv.rpe | rpe }}"{% endif %}>
                 </td>
                 <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes or '' }}"></td>
                 {{ rest_clock(added_exercise_rests, rv) }}
@@ -199,12 +194,7 @@
                     <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="weight_b" step="0.5" min="0" placeholder="0" {% if rv and rv.weight_b is not none %}value="{{ rv.weight_b }}"{% endif %}></td>
                     <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="reps_b" min="0" placeholder="0" {% if rv and rv.reps_b is not none %}value="{{ rv.reps_b }}"{% endif %}></td>
                     <td>
-                        <select name="rpe" class="rpe-select" title="RPE: type 7.5 or pick">
-                            <option value="">-</option>
-                            {% for r, desc in rpe_descriptions %}
-                            <option value="{{ r }}" {{ 'selected' if rv and rv.rpe == r else '' }} data-short="{{ r }}" data-label="{{ r }} · {{ desc }}">{{ r }} · {{ desc }}</option>
-                            {% endfor %}
-                        </select>
+                        <input type="text" name="rpe" class="rpe-input" inputmode="decimal" autocomplete="off" maxlength="3" placeholder="-" aria-label="RPE" {% if rv and rv.rpe %}value="{{ rv.rpe | rpe }}"{% endif %}>
                     </td>
                     <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes if rv and rv.notes else '' }}"></td>
                     {{ rest_clock(rest_suggestions[exercise.exercise_name], rv) }}
@@ -313,12 +303,7 @@
                     <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="weight_b" step="0.5" min="0" placeholder="0" {% if rv and rv.weight_b is not none %}value="{{ rv.weight_b }}"{% endif %}></td>
                     <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="reps_b" min="0" placeholder="0" {% if rv and rv.reps_b is not none %}value="{{ rv.reps_b }}"{% endif %}></td>
                     <td>
-                        <select name="rpe" class="rpe-select" title="RPE: type 7.5 or pick">
-                            <option value="">-</option>
-                            {% for r, desc in rpe_descriptions %}
-                            <option value="{{ r }}" {{ 'selected' if rv and rv.rpe == r else '' }} data-short="{{ r }}" data-label="{{ r }} · {{ desc }}">{{ r }} · {{ desc }}</option>
-                            {% endfor %}
-                        </select>
+                        <input type="text" name="rpe" class="rpe-input" inputmode="decimal" autocomplete="off" maxlength="3" placeholder="-" aria-label="RPE" {% if rv and rv.rpe %}value="{{ rv.rpe | rpe }}"{% endif %}>
                     </td>
                     <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes if rv and rv.notes else '' }}"></td>
                     {{ rest_clock(rest_suggestions[exercise.exercise_name], rv) }}
@@ -449,12 +434,7 @@
                     <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="weight_b" step="0.5" min="0" placeholder="0" {% if rv and rv.weight_b is not none %}value="{{ rv.weight_b }}"{% endif %}></td>
                     <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="reps_b" min="0" placeholder="0" {% if rv and rv.reps_b is not none %}value="{{ rv.reps_b }}"{% endif %}></td>
                     <td>
-                        <select name="rpe" class="rpe-select" title="RPE: type 7.5 or pick">
-                            <option value="">-</option>
-                            {% for r, desc in rpe_descriptions %}
-                            <option value="{{ r }}" {{ 'selected' if rv and rv.rpe == r else '' }} data-short="{{ r }}" data-label="{{ r }} · {{ desc }}">{{ r }} · {{ desc }}</option>
-                            {% endfor %}
-                        </select>
+                        <input type="text" name="rpe" class="rpe-input" inputmode="decimal" autocomplete="off" maxlength="3" placeholder="-" aria-label="RPE" {% if rv and rv.rpe %}value="{{ rv.rpe | rpe }}"{% endif %}>
                     </td>
                     <td><input type="text" name="set_notes" placeholder="" value="{{ rv.notes if rv and rv.notes else '' }}"></td>
                     {{ rest_clock(rest_suggestions[exercise.exercise_name], rv) }}
@@ -538,6 +518,14 @@
     </div>
 </form>
 
+<!-- RPE pick list: one shared list, opened under whichever RPE box has focus.
+     The box shows only the number; the list shows what each value means. -->
+<div id="rpeMenu" class="rpe-menu" role="listbox" aria-label="RPE" hidden>
+    {% for r, desc in rpe_descriptions | reverse %}
+    <button type="button" class="rpe-option" role="option" tabindex="-1" data-value="{{ r }}"><span class="rpe-option-num">{{ r }}</span><span class="rpe-option-desc">{{ desc }}</span></button>
+    {% endfor %}
+    <button type="button" class="rpe-option rpe-option-clear" role="option" tabindex="-1" data-value=""><span class="rpe-option-num">-</span><span class="rpe-option-desc">clear</span></button>
+</div>
 
 <!-- Confirmation Modal -->
 <div id="confirmModal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.6); z-index:1000; align-items:center; justify-content:center;">
@@ -823,68 +811,141 @@ function buildHistoryRows(exerciseName, setNum) {
     return rows;
 }
 
-// RPE dropdown: each option reads "7.5 · maybe 3 left" while the list is
-// open, but a closed dropdown shows only the number (compactRpeSelect), and
-// typing digits and "." picks the value, so "7.5" lands on 7.5 (rpeTypeAhead).
-function compactRpeSelect(sel, expanded) {
-    Array.from(sel.options).forEach(function(opt) {
-        if (!opt.dataset.label) return;
-        const text = (!expanded && opt.selected) ? opt.dataset.short : opt.dataset.label;
-        if (opt.textContent !== text) opt.textContent = text;
+// RPE box: type the number ("7.5" works as typed) or pick it from #rpeMenu,
+// which opens under the box on focus and lists each value's meaning. On
+// leaving the box the value snaps to the scale (snapRpe), so only RPE_CHOICES
+// reach the server.
+const RPE_VALUES = Array.from(document.querySelectorAll('#rpeMenu .rpe-option'))
+    .map(function(b) { return b.dataset.value; }).filter(Boolean);
+let rpeActive = null;
+
+function snapRpe(text) {
+    text = String(text || '').trim();
+    if (text === '' || text === '.') return '';
+    const n = parseFloat(text);
+    if (isNaN(n)) return '';
+    let best = RPE_VALUES[0];
+    RPE_VALUES.forEach(function(v) {
+        if (Math.abs(parseFloat(v) - n) < Math.abs(parseFloat(best) - n) - 1e-9) best = v;
     });
+    return best;
 }
 
-function rpeTypeAhead(sel, key) {
-    const now = Date.now();
-    let typed = (sel._rpeTyped && now - sel._rpeTypedAt < 1500) ? sel._rpeTyped + key : key;
-    const values = Array.from(sel.options).map(function(o) { return o.value; }).filter(Boolean);
-    let match = values.find(function(v) { return v === typed; }) ||
-                values.find(function(v) { return v.indexOf(typed) === 0; });
-    if (!match && key !== '.') {
-        typed = key;
-        match = values.find(function(v) { return v === typed; }) ||
-                values.find(function(v) { return v.indexOf(typed) === 0; });
-    }
-    sel._rpeTyped = typed;
-    sel._rpeTypedAt = now;
-    if (match && sel.value !== match) {
-        sel.value = match;
-        sel.dispatchEvent(new Event('input', { bubbles: true }));
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+function rpeMenu() { return document.getElementById('rpeMenu'); }
+
+function placeRpeMenu() {
+    const menu = rpeMenu();
+    if (!rpeActive || menu.hidden) return;
+    const r = rpeActive.getBoundingClientRect();
+    const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    const vw = document.documentElement.clientWidth;
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    let left = Math.min(Math.max(4, r.left), vw - w - 4);
+    let top = r.bottom + 4;
+    if (top + h > vh - 4 && r.top - h - 4 > 4) top = r.top - h - 4;
+    menu.style.left = Math.max(4, left) + 'px';
+    menu.style.top = top + 'px';
 }
 
+function highlightRpe() {
+    const value = rpeActive ? rpeActive.value.trim() : '';
+    let target = null;
+    rpeMenu().querySelectorAll('.rpe-option').forEach(function(b) {
+        const on = value !== '' && b.dataset.value === value;
+        b.classList.toggle('is-current', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+        if (on) target = b;
+    });
+    if (target) target.scrollIntoView({ block: 'nearest' });
+}
+
+function openRpeMenu(input) {
+    rpeActive = input;
+    const menu = rpeMenu();
+    menu.hidden = false;
+    highlightRpe();
+    placeRpeMenu();
+}
+
+function closeRpeMenu() {
+    rpeMenu().hidden = true;
+}
+
+function setRpeValue(input, value) {
+    if (input.value === value) return;
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function commitRpeInput(input) {
+    setRpeValue(input, snapRpe(input.value));
+}
+
+function moveRpeHighlight(step) {
+    const current = rpeActive.value.trim();
+    let i = RPE_VALUES.indexOf(current);
+    if (i === -1) i = step > 0 ? -1 : RPE_VALUES.length;
+    i = Math.min(RPE_VALUES.length - 1, Math.max(0, i + step));
+    setRpeValue(rpeActive, RPE_VALUES[i]);
+    rpeActive.select();
+    highlightRpe();
+}
+
+document.addEventListener('focusin', function(e) {
+    const input = e.target;
+    if (!(input.classList && input.classList.contains('rpe-input'))) return;
+    openRpeMenu(input);
+    // Typing replaces the old value instead of appending to it.
+    setTimeout(function() { if (document.activeElement === input) input.select(); }, 0);
+});
+document.addEventListener('click', function(e) {
+    const input = e.target;
+    if (!(input.classList && input.classList.contains('rpe-input'))) return;
+    if (rpeMenu().hidden) openRpeMenu(input);
+    input.select();   // a click's mouseup would otherwise drop the selection made on focus
+});
+document.addEventListener('focusout', function(e) {
+    if (!(e.target.classList && e.target.classList.contains('rpe-input'))) return;
+    commitRpeInput(e.target);
+    if (rpeActive === e.target) closeRpeMenu();
+});
+document.addEventListener('input', function(e) {
+    const input = e.target;
+    if (!(input.classList && input.classList.contains('rpe-input'))) return;
+    // Digits and one ".", nothing else.
+    let clean = input.value.replace(/[^0-9.]/g, '');
+    const dot = clean.indexOf('.');
+    if (dot !== -1) clean = clean.slice(0, dot + 1) + clean.slice(dot + 1).replace(/\./g, '');
+    if (clean !== input.value) input.value = clean;
+    if (rpeActive === input) highlightRpe();
+});
 document.addEventListener('keydown', function(e) {
-    const sel = e.target;
-    if (!sel.classList || !sel.classList.contains('rpe-select')) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (/^[0-9.]$/.test(e.key)) {
+    const input = e.target;
+    if (!(input.classList && input.classList.contains('rpe-input'))) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        rpeTypeAhead(sel, e.key);
-    } else if (e.key === 'Backspace' || e.key === 'Delete') {
-        e.preventDefault();
-        sel._rpeTyped = '';
-        if (sel.value !== '') {
-            sel.value = '';
-            sel.dispatchEvent(new Event('change', { bubbles: true }));
-        }
+        if (rpeMenu().hidden) openRpeMenu(input);
+        moveRpeHighlight(e.key === 'ArrowDown' ? 1 : -1);   // list runs 10 down to 1
+    } else if (e.key === 'Enter') {
+        e.preventDefault();   // never submit the workout from the RPE box
+        commitRpeInput(input);
+        closeRpeMenu();
+    } else if (e.key === 'Escape') {
+        closeRpeMenu();
     }
 });
-['mousedown', 'touchstart'].forEach(function(type) {
-    document.addEventListener(type, function(e) {
-        if (e.target.classList && e.target.classList.contains('rpe-select')) compactRpeSelect(e.target, true);
-    }, { passive: true });
+// Keep focus in the box while tapping the list, then take the tapped value.
+rpeMenu().addEventListener('mousedown', function(e) { e.preventDefault(); });
+rpeMenu().addEventListener('click', function(e) {
+    const option = e.target.closest('.rpe-option');
+    if (!option || !rpeActive) return;
+    setRpeValue(rpeActive, option.dataset.value);
+    closeRpeMenu();
 });
-['change', 'focusout'].forEach(function(type) {
-    document.addEventListener(type, function(e) {
-        if (e.target.classList && e.target.classList.contains('rpe-select')) compactRpeSelect(e.target, false);
-    });
-});
-function compactAllRpeSelects() {
-    document.querySelectorAll('select.rpe-select').forEach(function(sel) { compactRpeSelect(sel, false); });
-}
-document.addEventListener('DOMContentLoaded', compactAllRpeSelects);
-window.addEventListener('load', compactAllRpeSelects);
+window.addEventListener('scroll', placeRpeMenu, { passive: true });
+window.addEventListener('resize', placeRpeMenu);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', placeRpeMenu);
 
 function addSet(btn) {
     const block = btn.closest('.exercise-block');
