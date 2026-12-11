@@ -1533,7 +1533,24 @@ KEY_LIFT_BEST_OF_WEEKS = 4
 # RPE dropdown values: whole steps plus the RIR-based half steps near failure
 # (7.5 = maybe 3 reps left, 8.5 = maybe 2, 9.5 = no more reps but a little
 # more weight possible) (Tim, 2026-12-11).
-RPE_CHOICES = [1, 2, 3, 4, 5, 6, 7, 7.5, 8, 8.5, 9, 9.5, 10]
+# Each value's meaning (reps in reserve), shown in the dropdown; only the
+# number is stored.
+RPE_DESCRIPTIONS = [
+    (1, "very light, warm-up"),
+    (2, "very light, warm-up"),
+    (3, "very light, warm-up"),
+    (4, "very light, warm-up"),
+    (5, "light to moderate, 4-6 left"),
+    (6, "moderate, 4-6 left"),
+    (7, "3 reps left"),
+    (7.5, "maybe 3 left"),
+    (8, "2 reps left"),
+    (8.5, "maybe 2 left"),
+    (9, "1 rep left"),
+    (9.5, "no more reps, a bit more weight"),
+    (10, "max effort, 0 left"),
+]
+RPE_CHOICES = [value for value, _ in RPE_DESCRIPTIONS]
 
 
 def parse_rpe(value):
@@ -1558,7 +1575,7 @@ def rpe_filter(value):
 
 @app.context_processor
 def _rpe_choices():
-    return {"rpe_choices": RPE_CHOICES}
+    return {"rpe_choices": RPE_CHOICES, "rpe_descriptions": RPE_DESCRIPTIONS}
 
 
 @app.template_filter("mmss")

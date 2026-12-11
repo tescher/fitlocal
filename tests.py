@@ -4691,4 +4691,4 @@ class TestRPEEntry:
 
     def test_rpe_choices_have_descriptions(self):
         assert [v for v, _ in flask_app.RPE_DESCRIPTIONS] == flask_app.RPE_CHOICES
-        assert dict(flask_app.RPE_DESCRIPTIONS)[9.5].startswith("No more reps")
+        assert dict(flask_app.RPE_DESCRIPTIONS)[9.5].startswith("no more reps")
