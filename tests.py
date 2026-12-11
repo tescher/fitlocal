@@ -4610,7 +4610,7 @@ class TestHalfStepRPE:
 
     def test_dropdown_offers_half_steps_in_order(self, client, profile, active_plan):
         html = client.get("/workout/today").data.decode()
-        select = html[html.index('<select name="rpe">'):]
+        select = html[html.index('<select name="rpe"'):]
         select = select[:select.index("</select>")]
         values = [v.split('"')[0] for v in select.split('value="')[1:]]
         assert values == ["", "1", "2", "3", "4", "5", "6", "7", "7.5", "8", "8.5",
@@ -4653,3 +4653,42 @@ class TestHalfStepRPE:
         text = flask_app._format_recent_performance(recent)
         assert "@RPE 8.5" in text and "@RPE 8," not in text
         assert text.endswith("@RPE 8")
+
+
+class TestRPEEntry:
+    """Tim (2026-12-11): the RPE dropdown shows what each value means (RIR
+    scale) but stores only the number, and typing "7.5" lands on 7.5."""
+
+    def _rpe_select(self, client):
+        html = client.get("/workout/today").data.decode()
+        select = html[html.index('<select name="rpe"'):]
+        return html, select[:select.index("</select>")]
+
+    def test_options_describe_each_value(self, client, profile, active_plan):
+        _, select = self._rpe_select(client)
+        for value, words in [("10", "max effort"), ("9.5", "no more reps"), ("9", "1 rep left"),
+                             ("8.5", "maybe 2 left"), ("8", "2 reps left"), ("7.5", "maybe 3 left"),
+                             ("7", "3 reps left"), ("6", "4-6 left"), ("2", "warm-up")]:
+            opt = select[select.index(f'<option value="{value}"'):]
+            opt = opt[:opt.index("</option>")]
+            assert words in opt, (value, opt)
+
+    def test_values_stay_plain_numbers(self, client, profile, active_plan):
+        _, select = self._rpe_select(client)
+        values = [v.split('"')[0] for v in select.split('value="')[1:]]
+        assert values == ["", "1", "2", "3", "4", "5", "6", "7", "7.5", "8", "8.5",
+                          "9", "9.5", "10"]
+
+    def test_each_option_carries_its_short_label(self, client, profile, active_plan):
+        _, select = self._rpe_select(client)
+        assert 'data-short="7.5"' in select and 'data-short="10"' in select
+
+    def test_select_is_wired_for_typed_entry(self, client, profile, active_plan):
+        html, select = self._rpe_select(client)
+        assert 'class="rpe-select"' in select
+        assert "function rpeTypeAhead(" in html
+        assert "function compactRpeSelect(" in html
+
+    def test_rpe_choices_have_descriptions(self):
+        assert [v for v, _ in flask_app.RPE_DESCRIPTIONS] == flask_app.RPE_CHOICES
+        assert dict(flask_app.RPE_DESCRIPTIONS)[9.5].startswith("no more reps")

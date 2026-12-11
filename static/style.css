@@ -480,6 +480,12 @@ tr:hover {
     padding: 0.4rem;
 }
 
+/* Room for "9.5" next to the arrow; the open list shows each value's meaning */
+.log-table select.rpe-select {
+    min-width: 64px;
+    padding: 0.5rem 0.35rem;
+}
+
 /* Stats grid */
 .stats-grid {
     display: grid;
@@ -1257,6 +1263,11 @@ tr:hover {
 
     .btn-set-rest {
         width: 34px;
+    }
+
+    .log-table select.rpe-select {
+        min-width: 58px;
+        padding: 0.5rem 0.2rem;
     }
 
     .timer-display {

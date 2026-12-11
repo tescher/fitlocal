@@ -46,10 +46,10 @@
                 <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="weight_b" step="0.5" min="0" placeholder="0" {% if rv.weight_b is defined and rv.weight_b is not none %}value="{{ rv.weight_b }}"{% endif %}></td>
                 <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="reps_b" min="0" placeholder="0" {% if rv.reps_b is defined and rv.reps_b is not none %}value="{{ rv.reps_b }}"{% endif %}></td>
                 <td>
-                    <select name="rpe">
+                    <select name="rpe" class="rpe-select" title="RPE: type 7.5 or pick">
                         <option value="">-</option>
-                        {% for r in rpe_choices %}
-                        <option value="{{ r }}" {{ 'selected' if rv.rpe == r else '' }}>{{ r }}</option>
+                        {% for r, desc in rpe_descriptions %}
+                        <option value="{{ r }}" {{ 'selected' if rv.rpe == r else '' }} data-short="{{ r }}" data-label="{{ r }} · {{ desc }}">{{ r }} · {{ desc }}</option>
                         {% endfor %}
                     </select>
                 </td>
@@ -199,10 +199,10 @@
                     <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="weight_b" step="0.5" min="0" placeholder="0" {% if rv and rv.weight_b is not none %}value="{{ rv.weight_b }}"{% endif %}></td>
                     <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="reps_b" min="0" placeholder="0" {% if rv and rv.reps_b is not none %}value="{{ rv.reps_b }}"{% endif %}></td>
                     <td>
-                        <select name="rpe">
+                        <select name="rpe" class="rpe-select" title="RPE: type 7.5 or pick">
                             <option value="">-</option>
-                            {% for r in rpe_choices %}
-                            <option value="{{ r }}" {{ 'selected' if rv and rv.rpe == r else '' }}>{{ r }}</option>
+                            {% for r, desc in rpe_descriptions %}
+                            <option value="{{ r }}" {{ 'selected' if rv and rv.rpe == r else '' }} data-short="{{ r }}" data-label="{{ r }} · {{ desc }}">{{ r }} · {{ desc }}</option>
                             {% endfor %}
                         </select>
                     </td>
@@ -313,10 +313,10 @@
                     <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="weight_b" step="0.5" min="0" placeholder="0" {% if rv and rv.weight_b is not none %}value="{{ rv.weight_b }}"{% endif %}></td>
                     <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="reps_b" min="0" placeholder="0" {% if rv and rv.reps_b is not none %}value="{{ rv.reps_b }}"{% endif %}></td>
                     <td>
-                        <select name="rpe">
+                        <select name="rpe" class="rpe-select" title="RPE: type 7.5 or pick">
                             <option value="">-</option>
-                            {% for r in rpe_choices %}
-                            <option value="{{ r }}" {{ 'selected' if rv and rv.rpe == r else '' }}>{{ r }}</option>
+                            {% for r, desc in rpe_descriptions %}
+                            <option value="{{ r }}" {{ 'selected' if rv and rv.rpe == r else '' }} data-short="{{ r }}" data-label="{{ r }} · {{ desc }}">{{ r }} · {{ desc }}</option>
                             {% endfor %}
                         </select>
                     </td>
@@ -449,10 +449,10 @@
                     <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="weight_b" step="0.5" min="0" placeholder="0" {% if rv and rv.weight_b is not none %}value="{{ rv.weight_b }}"{% endif %}></td>
                     <td class="superset-col" style="{{ '' if is_superset else 'display:none' }}"><input type="number" name="reps_b" min="0" placeholder="0" {% if rv and rv.reps_b is not none %}value="{{ rv.reps_b }}"{% endif %}></td>
                     <td>
-                        <select name="rpe">
+                        <select name="rpe" class="rpe-select" title="RPE: type 7.5 or pick">
                             <option value="">-</option>
-                            {% for r in rpe_choices %}
-                            <option value="{{ r }}" {{ 'selected' if rv and rv.rpe == r else '' }}>{{ r }}</option>
+                            {% for r, desc in rpe_descriptions %}
+                            <option value="{{ r }}" {{ 'selected' if rv and rv.rpe == r else '' }} data-short="{{ r }}" data-label="{{ r }} · {{ desc }}">{{ r }} · {{ desc }}</option>
                             {% endfor %}
                         </select>
                     </td>
@@ -822,6 +822,69 @@ function buildHistoryRows(exerciseName, setNum) {
 
     return rows;
 }
+
+// RPE dropdown: each option reads "7.5 · maybe 3 left" while the list is
+// open, but a closed dropdown shows only the number (compactRpeSelect), and
+// typing digits and "." picks the value, so "7.5" lands on 7.5 (rpeTypeAhead).
+function compactRpeSelect(sel, expanded) {
+    Array.from(sel.options).forEach(function(opt) {
+        if (!opt.dataset.label) return;
+        const text = (!expanded && opt.selected) ? opt.dataset.short : opt.dataset.label;
+        if (opt.textContent !== text) opt.textContent = text;
+    });
+}
+
+function rpeTypeAhead(sel, key) {
+    const now = Date.now();
+    let typed = (sel._rpeTyped && now - sel._rpeTypedAt < 1500) ? sel._rpeTyped + key : key;
+    const values = Array.from(sel.options).map(function(o) { return o.value; }).filter(Boolean);
+    let match = values.find(function(v) { return v === typed; }) ||
+                values.find(function(v) { return v.indexOf(typed) === 0; });
+    if (!match && key !== '.') {
+        typed = key;
+        match = values.find(function(v) { return v === typed; }) ||
+                values.find(function(v) { return v.indexOf(typed) === 0; });
+    }
+    sel._rpeTyped = typed;
+    sel._rpeTypedAt = now;
+    if (match && sel.value !== match) {
+        sel.value = match;
+        sel.dispatchEvent(new Event('input', { bubbles: true }));
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+}
+
+document.addEventListener('keydown', function(e) {
+    const sel = e.target;
+    if (!sel.classList || !sel.classList.contains('rpe-select')) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (/^[0-9.]$/.test(e.key)) {
+        e.preventDefault();
+        rpeTypeAhead(sel, e.key);
+    } else if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        sel._rpeTyped = '';
+        if (sel.value !== '') {
+            sel.value = '';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+    }
+});
+['mousedown', 'touchstart'].forEach(function(type) {
+    document.addEventListener(type, function(e) {
+        if (e.target.classList && e.target.classList.contains('rpe-select')) compactRpeSelect(e.target, true);
+    }, { passive: true });
+});
+['change', 'focusout'].forEach(function(type) {
+    document.addEventListener(type, function(e) {
+        if (e.target.classList && e.target.classList.contains('rpe-select')) compactRpeSelect(e.target, false);
+    });
+});
+function compactAllRpeSelects() {
+    document.querySelectorAll('select.rpe-select').forEach(function(sel) { compactRpeSelect(sel, false); });
+}
+document.addEventListener('DOMContentLoaded', compactAllRpeSelects);
+window.addEventListener('load', compactAllRpeSelects);
 
 function addSet(btn) {
     const block = btn.closest('.exercise-block');
