@@ -32,6 +32,7 @@
     --info-border: #a5f3fc;
     --info-text: #155e75;
     --purple-text: #6d28d9;
+    --prefill-text: #2563eb;   /* suggested weight/reps not yet confirmed */
     --bg: #f8fafc;
     --surface: #ffffff;
     --surface-2: #f1f5f9;
@@ -86,6 +87,7 @@
         --info-border: #155e75;
         --info-text: #67e8f9;
         --purple-text: #c4b5fd;
+        --prefill-text: #7cb3ff;   /* suggested weight/reps not yet confirmed */
         --bg: #0f172a;
         --surface: #172033;
         --surface-2: #1e293b;
@@ -135,6 +137,7 @@
     --info-border: #155e75;
     --info-text: #67e8f9;
     --purple-text: #c4b5fd;
+    --prefill-text: #7cb3ff;   /* suggested weight/reps not yet confirmed */
     --bg: #0f172a;
     --surface: #172033;
     --surface-2: #1e293b;
@@ -478,6 +481,15 @@ tr:hover {
 
 .log-table td {
     padding: 0.4rem;
+}
+
+/* Suggested weight/reps (prefill): a colored, italic placeholder until the
+   row's clock is tapped, which makes it a real value in the normal font. */
+.log-table input.prefill::placeholder {
+    color: var(--prefill-text);
+    font-style: italic;
+    font-weight: 600;
+    opacity: 1;
 }
 
 /* RPE: a narrow box that shows only the number; #rpeMenu shows the meanings */

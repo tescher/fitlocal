@@ -47,6 +47,13 @@
         <textarea id="goals" name="goals" required placeholder="e.g. lose weight, build muscle, train for a 5K">{{ profile.goals if profile else '' }}</textarea>
     </div>
 
+    <div class="form-group form-check">
+        <input type="checkbox" id="prefill_suggestions" name="prefill_suggestions"
+               {{ 'checked' if not profile or profile.prefill_suggestions is not false }}>
+        <label for="prefill_suggestions">Suggest each set's weight and reps from last time</label>
+    </div>
+    <p class="text-muted mb-2" style="font-size:0.85rem; margin-top:-0.5rem;">Suggestions show in blue italics on the workout page until you tap the set's rest clock.</p>
+
     <button type="submit" class="btn btn-primary">{{ 'Update Profile' if profile else 'Save & Continue' }}</button>
 </form>
 

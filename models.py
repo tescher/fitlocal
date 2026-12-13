@@ -52,6 +52,9 @@ class UserProfile(db.Model):
     # app.CHECKIN_LEVELS) and its personality (see ai.COACH_STYLES)
     trainer_chattiness = db.Column(db.String(20), default="normal")
     trainer_style = db.Column(db.String(20), default="encouraging")
+    # Prefill each set row on the workout page with a suggested weight and reps
+    # (app.get_prefill_suggestions); off in the profile form.
+    prefill_suggestions = db.Column(db.Boolean, default=True, nullable=False, server_default=db.true())
 
     @property
     def current_age(self):

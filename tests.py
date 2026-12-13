@@ -2421,7 +2421,7 @@ class TestAddExerciseDuringWorkout:
         assert len(body["recent"]) == 1
 
     def test_last_performance_api_with_no_history(self, client, profile):
-        assert client.get("/api/workout/last-performance?name=Nope").get_json() == {"last": None, "recent": []}
+        assert client.get("/api/workout/last-performance?name=Nope").get_json() == {"last": None, "recent": [], "prefill": None}
 
     def test_last_performance_api_is_per_user(self, client, application, profile, upper_body):
         with application.app_context():
@@ -4934,25 +4934,23 @@ class TestPrefillOnWorkoutPage:
 
     def test_suggestions_are_placeholders_marked_prefill(self, client, application, profile, active_plan):
         log_session(application, profile, self._upper(application), [("Bench Press", 3)], delta_days=2)
-        html = client.get("/workout/today").data.decode()
+        html = client.get("/workout/today?show=0").data.decode()
+        prefill = json.loads(re.search(r"const PREFILL = (.*);", html).group(1))
         # 135 x 10 at RPE 7 on an 8-10 range: add 5 lbs, back to 8 reps
-        assert re.search(r'name="weight"[^>]*class="prefill"[^>]*placeholder="140"', html) \
-            or re.search(r'name="weight"[^>]*placeholder="140"[^>]*class="prefill"', html)
-        assert 'value="140"' not in html  # never a real value until confirmed
-        assert '"Bench Press"' in html and "PREFILL" in html
+        assert prefill["Bench Press"]["normal"]["1"] == {"weight": 140, "reps": 8, "weight_b": None, "reps_b": None}
+        assert 'value="140"' not in html  # a placeholder, never a value until confirmed
 
     def test_no_history_no_prefill(self, client, profile, active_plan):
         html = client.get("/workout/today").data.decode()
-        assert 'class="prefill"' not in html
+        assert "const PREFILL = {};" in html
 
     def test_setting_off_hides_prefill(self, client, application, profile, active_plan):
         log_session(application, profile, self._upper(application), [("Bench Press", 3)], delta_days=2)
         with application.app_context():
             UserProfile.query.get(profile).prefill_suggestions = False
             db.session.commit()
-        html = client.get("/workout/today").data.decode()
-        assert 'class="prefill"' not in html
-        assert 'placeholder="140"' not in html
+        html = client.get("/workout/today?show=0").data.decode()
+        assert "const PREFILL = {};" in html
 
     def test_recovery_phase_suggestions_come_from_the_last_progressive_workout(
             self, client, application, profile, phased_plan):
@@ -4984,7 +4982,7 @@ class TestPrefillSetting:
         form = {"name": "Tim", "age": "35", "sex": "Male",
                 "fitness_level": "Intermediate", "goals": "Build muscle"}
         assert 'name="prefill_suggestions"' in client.get("/setup").data.decode()
-        client.post("/setup", data=form)
+        client.post("/setup", data=form)  # an unticked checkbox posts nothing
         with application.app_context():
             assert UserProfile.query.get(profile).prefill_suggestions is False
         client.post("/setup", data=dict(form, prefill_suggestions="on"))
