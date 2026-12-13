@@ -5349,3 +5349,50 @@ class TestExerciseDemos:
         client.post("/settings/delete-account", data={"confirm_email": "test@example.com"})
         with application.app_context():
             assert flask_app.ExerciseDemo.query.count() == 0
+
+
+class TestExerciseDemoYouTube:
+    def _save(self, client, url, name="Dead Bug"):
+        return client.post("/api/exercise/demo", json={"name": name, "source": "url", "url": url})
+
+    def _get(self, client, name="Dead Bug"):
+        return client.get("/api/exercise/demo", query_string={"name": name}).get_json()
+
+    @pytest.mark.parametrize("url,video_id,start,short", [
+        ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ", 0, False),
+        ("https://youtube.com/watch?feature=share&v=dQw4w9WgXcQ&t=95", "dQw4w9WgXcQ", 95, False),
+        ("https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s", "dQw4w9WgXcQ", 90, False),
+        ("https://youtu.be/dQw4w9WgXcQ?si=abc&t=42", "dQw4w9WgXcQ", 42, False),
+        ("https://youtu.be/dQw4w9WgXcQ?t=1h2m3s", "dQw4w9WgXcQ", 3723, False),
+        ("https://www.youtube.com/shorts/AbC_dEf-123", "AbC_dEf-123", 0, True),
+        ("https://www.youtube.com/embed/dQw4w9WgXcQ?start=12", "dQw4w9WgXcQ", 12, False),
+        ("https://www.youtube.com/live/dQw4w9WgXcQ", "dQw4w9WgXcQ", 0, False),
+    ])
+    def test_youtube_links_are_accepted(self, client, profile, url, video_id, start, short):
+        assert self._save(client, url).status_code == 200
+        demo = self._get(client)
+        assert demo["media"] == "youtube"
+        assert demo["youtube_id"] == video_id
+        assert demo["start"] == start
+        assert demo["short"] is short
+        assert demo["url"] == url
+
+    @pytest.mark.parametrize("url", [
+        "https://www.youtube.com/@somechannel",
+        "https://www.youtube.com/watch?list=PL123",
+        "https://youtu.be/",
+        "https://www.youtube.com/watch?v=bad id!",
+    ])
+    def test_youtube_links_that_are_not_a_video_are_refused(self, client, profile, url):
+        resp = self._save(client, url)
+        assert resp.status_code == 400
+        assert "YouTube" in resp.get_json()["error"]
+
+    def test_lookalike_hosts_are_not_youtube(self, client, profile):
+        self._save(client, "https://notyoutube.com/watch?v=dQw4w9WgXcQ")
+        assert self._get(client)["media"] == "image"
+
+    def test_csp_allows_the_privacy_enhanced_youtube_player_only(self, client, profile):
+        csp = client.get("/settings").headers["Content-Security-Policy"]
+        assert "frame-src https://www.youtube-nocookie.com" in csp
+        assert "frame-ancestors 'none'" in csp
