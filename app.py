@@ -452,9 +452,10 @@ def planned_rests(exercises):
       (A1/A2, B1/B2, ...; or an unlabelled "go straight into" with the next
       exercise), else None.
     - "round" / "final" (Tim, 2026-12-02: "Set A1 - 15s - B1 - 15s - A2 - 15s -
-      B2 - Plan rest"): within a superset every changeover is 15 s, also between
-      rounds ("round"); after the pair's last set the clock uses the plan rest
-      ("final": the last exercise's rest_seconds, else its partner's, else 90 s).
+      B2 - Plan rest"): within a superset every changeover between exercises is
+      15 s. After each pair the clock uses the plan rest (Tim, 2026-12-13: after
+      every pair, not only the last): "round" is the last exercise's
+      rest_seconds, else its partner's, else 15 s; "final" falls back to 90 s.
       A rest in either exercise's notes ("Rest 75 s after the pair") is used for
       both instead. An exercise toggled to Superset on the page is a superset of
       one: its rounds are its set rows.
@@ -492,7 +493,7 @@ def planned_rests(exercises):
         for e in members:
             rests[e.exercise_name].update(
                 group=key,
-                round=written or TRANSITION_REST_SECONDS,
+                round=written or plan_rest or TRANSITION_REST_SECONDS,
                 final=written or plan_rest or REST_FALLBACK_SECONDS)
     return rests
 
