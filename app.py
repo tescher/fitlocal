@@ -403,8 +403,13 @@ def phase_rest_seconds(rest_seconds, phase_type):
 
 TRANSITION_REST_SECONDS = 15  # warm-up, cool-down and superset changeovers
 
-_REST_DURATION = (r"\brest\s+(?:for\s+|of\s+|about\s+)?"
-                  r"(?:(\d+):(\d{2})|(\d+)\s*(s|secs?|seconds?|mins?|minutes?)\b)")
+_REST_UNIT = r"(s|secs?|seconds?|mins?|minutes?)\b"
+_REST_AMOUNT = r"(?:\d+\s*(?:-|to|–)\s*)?(\d+)"  # a range like "30-45" uses its upper end
+# "Rest 45 s", "Rest: 45 s", "rest ~45s", "Rest 30-45 s", "Rest 1:30" ...
+_REST_DURATION = (r"\brest\s*:?\s*(?:for\s+|of\s+|about\s+|~\s*)?"
+                  r"(?:(\d+):(\d{2})|" + _REST_AMOUNT + r"\s*" + _REST_UNIT + r")")
+# ... and "45 s rest", "45-second rest", "45 sec of rest".
+_DURATION_REST = _REST_AMOUNT + r"\s*-?\s*" + _REST_UNIT + r"\s*(?:of\s+)?rest\b"
 _PAIR_REST = re.compile(r"^\s*after\s+(?:the\s+|each\s+)?(?:pair|both|completing|superset|round)", re.I)
 _SUPERSET_LABEL = re.compile(r"^\s*([A-Z])(\d)\b")
 
@@ -420,12 +425,16 @@ def rest_from_text(text):
         if re.search(r"failure|rest-pause", sentence, re.I):
             continue
         m = re.search(_REST_DURATION, sentence, re.I)
-        if not m:
-            continue
-        if m.group(1):
-            seconds = int(m.group(1)) * 60 + int(m.group(2))
+        if m:
+            if m.group(1):
+                seconds = int(m.group(1)) * 60 + int(m.group(2))
+            else:
+                seconds = int(m.group(3)) * (60 if m.group(4).lower().startswith("m") else 1)
         else:
-            seconds = int(m.group(3)) * (60 if m.group(4).lower().startswith("m") else 1)
+            m = re.search(_DURATION_REST, sentence, re.I)
+            if not m:
+                continue
+            seconds = int(m.group(1)) * (60 if m.group(2).lower().startswith("m") else 1)
         if seconds <= 0:
             continue
         return seconds, bool(_PAIR_REST.match(sentence[m.end():]))
