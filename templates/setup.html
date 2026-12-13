@@ -52,7 +52,33 @@
                {{ 'checked' if not profile or profile.prefill_suggestions is not false }}>
         <label for="prefill_suggestions">Suggest each set's weight and reps from last time</label>
     </div>
-    <p class="text-muted mb-2" style="font-size:0.85rem; margin-top:-0.5rem;">Suggestions show in blue italics on the workout page until you tap the set's rest clock.</p>
+    <p class="text-muted mb-2" style="font-size:0.85rem; margin-top:-0.5rem;">Suggestions show in blue italics on the workout page until you tap the set's rest clock. Each set aims for one more rep, up to the top of the plan's range; once every set reaches the top at the RPE below or easier, the weight goes up a step.</p>
+
+    <div class="form-row">
+        <div class="form-group">
+            <label for="prefill_max_rpe">Add weight at RPE</label>
+            <input type="number" id="prefill_max_rpe" name="prefill_max_rpe" inputmode="decimal"
+                   min="5" max="10" step="0.5" value="{{ rules.max_rpe | rpe }}">
+        </div>
+        <div class="form-group">
+            <label for="prefill_deload_pct">Deload cut (%)</label>
+            <input type="number" id="prefill_deload_pct" name="prefill_deload_pct" inputmode="numeric"
+                   min="5" max="70" step="1" value="{{ rules.deload_pct }}">
+        </div>
+    </div>
+    <div class="form-row">
+        <div class="form-group">
+            <label for="prefill_weight_step">Weight step (lbs)</label>
+            <input type="number" id="prefill_weight_step" name="prefill_weight_step" inputmode="decimal"
+                   min="0.5" max="50" step="0.5" value="{{ rules.step | rpe }}">
+        </div>
+        <div class="form-group">
+            <label for="prefill_light_step">Step under 25 lbs</label>
+            <input type="number" id="prefill_light_step" name="prefill_light_step" inputmode="decimal"
+                   min="0.5" max="50" step="0.5" value="{{ rules.light_step | rpe }}">
+        </div>
+    </div>
+    <p class="text-muted mb-2" style="font-size:0.85rem; margin-top:-0.5rem;">The deload cut is used in a recovery phase when the plan doesn't say how much lighter to go.</p>
 
     <button type="submit" class="btn btn-primary">{{ 'Update Profile' if profile else 'Save & Continue' }}</button>
 </form>

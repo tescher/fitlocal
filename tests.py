@@ -5059,5 +5059,6 @@ class TestPrefillRulesInProfile:
 
     def test_startup_migration_adds_the_columns(self):
         src = _read("app.py")
+        assert 'ALTER TABLE user_profile ADD COLUMN {col} {ddl}' in src
         for col in ("prefill_max_rpe", "prefill_weight_step", "prefill_light_step", "prefill_deload_pct"):
-            assert f"ADD COLUMN {col} " in src
+            assert f'("{col}", "' in src
