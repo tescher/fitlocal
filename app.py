@@ -90,6 +90,8 @@ def set_security_headers(response):
         "img-src 'self' data: https:; "
         "media-src 'self' https:; "
         "connect-src 'self' https://wger.de; "
+        # A YouTube link plays in YouTube's privacy-enhanced (no-cookie) player.
+        "frame-src https://www.youtube-nocookie.com; "
         "font-src 'self'; "
         "frame-ancestors 'none';"
     )

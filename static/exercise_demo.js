@@ -198,7 +198,16 @@
         stopMedia();
         const stage = $('demoStage');
         stage.innerHTML = '';
-        if (item.kind === 'video') {
+        if (item.kind === 'youtube') {
+            // YouTube's privacy-enhanced player (no cookies until play); the CSP allows only this frame host.
+            const src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(item.youtubeId) +
+                '?rel=0&playsinline=1' + (item.start ? '&start=' + item.start : '');
+            const frame = el('iframe', {src: src, title: 'YouTube demo for ' + current, loading: 'lazy',
+                allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
+                referrerpolicy: 'strict-origin-when-cross-origin', allowfullscreen: '',
+                class: item.short ? 'demo-youtube demo-youtube-short' : 'demo-youtube'});
+            stage.appendChild(frame);
+        } else if (item.kind === 'video') {
             const v = el('video', {controls: '', playsinline: '', muted: '', loop: '', autoplay: '', preload: 'metadata'});
             v.muted = true;
             if (posterSrc) v.poster = posterSrc;
@@ -217,7 +226,9 @@
         const credit = $('demoCredit');
         credit.innerHTML = '';
         if (!wgerId) {
-            credit.appendChild(el('span', {}, 'From your link'));
+            credit.appendChild(el('span', {}, 'From your link · '));
+            credit.appendChild(el('a', {href: item.src, target: '_blank', rel: 'noopener noreferrer'},
+                                   item.kind === 'youtube' ? 'Open on YouTube' : 'Open link'));
             return;
         }
         const lic = LICENSES[item.license];
@@ -286,7 +297,9 @@
         $('demoPreviewActions').hidden = true;
         $('exerciseDemoSubtitle').textContent = '';
         $('demoThumbs').innerHTML = '';
-        const item = {kind: demo.media === 'video' ? 'video' : 'image', src: demo.url};
+        const item = demo.media === 'youtube'
+            ? {kind: 'youtube', src: demo.url, youtubeId: demo.youtube_id, start: demo.start, short: demo.short}
+            : {kind: demo.media === 'video' ? 'video' : 'image', src: demo.url};
         renderStage(item);
         renderCredit(item, null);
     }

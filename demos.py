@@ -12,7 +12,7 @@ WGER_SEED by exact name, then WGER_SEED by family.
 """
 import re
 from datetime import datetime, timezone
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 
 from exercise_names import exercise_family
 from models import db, ExerciseDemo
@@ -102,8 +102,58 @@ def seed_wger_id(name):
     return _SEED_BY_FAMILY.get(exercise_family(name))
 
 
+_YOUTUBE_HOSTS = ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+                  "youtube-nocookie.com", "www.youtube-nocookie.com")
+_YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+
+
+def _is_youtube_host(host):
+    return host in _YOUTUBE_HOSTS or host in ("youtu.be", "www.youtu.be")
+
+
+def _seconds(value):
+    """YouTube start times: "95", "95s", "1m30s", "1h2m3s"."""
+    value = (value or "").strip().lower()
+    if value.isdigit():
+        return int(value)
+    m = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", value)
+    if not value or not m:
+        return 0
+    h, mi, se = (int(x or 0) for x in m.groups())
+    return h * 3600 + mi * 60 + se
+
+
+def youtube_video(url):
+    """(video id, start seconds, is a Short) for a YouTube video link, None for
+    a link elsewhere. Raises DemoError for a YouTube link that isn't one video."""
+    parsed = urlparse(url or "")
+    host = (parsed.hostname or "").lower()
+    if not _is_youtube_host(host):
+        return None
+    query = parse_qs(parsed.query)
+    parts = [p for p in parsed.path.split("/") if p]
+    short = False
+    if host.endswith("youtu.be"):
+        video_id = parts[0] if parts else ""
+    elif parts[:1] == ["watch"]:
+        video_id = (query.get("v") or [""])[0]
+    elif len(parts) >= 2 and parts[0] in ("shorts", "embed", "live", "v"):
+        video_id, short = parts[1], parts[0] == "shorts"
+    else:
+        video_id = ""
+    if not _YOUTUBE_ID.match(video_id):
+        raise DemoError("That YouTube link isn't a single video. Open the video and copy its link or Share link.")
+    start = _seconds((query.get("t") or query.get("start") or [""])[0])
+    return video_id, start, short
+
+
 def media_kind(url):
-    """"video" for a link to a video file, else "image"."""
+    """"youtube" for a YouTube video, "video" for a link to a video file, else "image"."""
+    try:
+        if youtube_video(url):
+            return "youtube"
+    except DemoError:
+        pass
     path = urlparse(url or "").path.lower()
     return "video" if path.endswith(_VIDEO_EXTENSIONS) else "image"
 
@@ -129,6 +179,8 @@ def _as_dict(row=None, seed_id=None):
     else:
         out["url"] = row.url
         out["media"] = media_kind(row.url)
+        if out["media"] == "youtube":
+            out["youtube_id"], out["start"], out["short"] = youtube_video(row.url)
     return out
 
 
@@ -150,7 +202,8 @@ def _clean_url(url):
     parsed = urlparse(url)
     if (len(url) > MAX_URL_LENGTH or parsed.scheme not in ("http", "https")
             or not parsed.netloc or re.search(r"\s", url)):
-        raise DemoError("Paste a link that starts with https:// to a picture or video file.")
+        raise DemoError("Paste a link that starts with https:// to a picture, a video file or a YouTube video.")
+    youtube_video(url)  # a YouTube link must be one video
     return url
 
 

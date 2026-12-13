@@ -2661,3 +2661,15 @@ a.wg-day:hover, a.wg-day:focus-visible { outline: 2px solid var(--text); outline
     font-size: 2rem;
     color: var(--primary);
 }
+.demo-stage .demo-youtube {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border: 0;
+}
+.demo-stage .demo-youtube-short {
+    width: auto;
+    height: min(60vh, 560px);
+    aspect-ratio: 9 / 16;
+    max-width: 100%;
+}

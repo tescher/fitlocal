@@ -33,7 +33,7 @@
             <div class="demo-status" id="demoStatus" role="status"></div>
             <div class="demo-results" id="demoResults"></div>
             <div class="demo-other">
-                <button type="button" class="btn-link" onclick="showDemoLinkForm()">Use my own picture or video link</button>
+                <button type="button" class="btn-link" onclick="showDemoLinkForm()">Use a YouTube video or my own link</button>
                 <button type="button" class="btn-link" onclick="saveExerciseDemo({source: 'none'})">No demo for this exercise</button>
             </div>
         </div>
@@ -41,9 +41,9 @@
         <!-- Own link -->
         <div id="demoLink" class="demo-pane" hidden>
             <form onsubmit="event.preventDefault(); saveDemoLink();">
-                <label for="demoLinkInput">Link to a picture or video file</label>
-                <input type="url" id="demoLinkInput" inputmode="url" autocomplete="off" placeholder="https://.../demo.jpg or .mp4" required>
-                <p class="text-muted demo-hint">A direct link to an image (.jpg, .png, .gif, .webp) or video (.mp4, .webm). Video pages such as YouTube won't play here.</p>
+                <label for="demoLinkInput">Link to a YouTube video, picture or video file</label>
+                <input type="url" id="demoLinkInput" inputmode="url" autocomplete="off" placeholder="https://youtu.be/... or .../demo.mp4" required>
+                <p class="text-muted demo-hint">A YouTube video or Short (copy its Share link; a start time such as ?t=45 is kept), or a direct link to a picture (.jpg, .png, .gif, .webp) or video file (.mp4, .webm).</p>
                 <div class="demo-actions">
                     <button type="button" class="btn btn-secondary" onclick="openDemoPicker()">&larr; Back</button>
                     <button type="submit" class="btn btn-primary">Save link</button>
