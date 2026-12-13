@@ -342,6 +342,57 @@ def _format_logged_set(s):
     return ", ".join(parts)
 
 
+# Rest-clock timing. The clock is tapped as each set ends, so the time between
+# two taps is the rest after the first set plus the work of the next one. Work is
+# estimated at 3 s per rep (both exercises of a superset), as the dashboard does.
+SECONDS_PER_REP = 3
+SECTIONS = ("warmup", "main", "cooldown")
+SECTION_LABELS = {"warmup": "warm-up", "main": "main workout", "cooldown": "cool-down"}
+
+
+def _set_work_seconds(s):
+    return SECONDS_PER_REP * ((_number(s.get("reps")) or 0) + (_number(s.get("reps_b")) or 0))
+
+
+def workout_timing(sets, elapsed=None):
+    """Section lengths and rests from rest-clock taps.
+
+    sets: dicts with section ("warmup"/"main"/"cooldown"), rest_at (workout-timer
+    second of the tap, or None), reps and reps_b. Returns (sections, rests):
+    sections maps each section with taps to its seconds (the first section starts
+    at 0, later ones at the tap before their first; each ends at its last tap, or
+    at elapsed for the section in progress); rests[i] is the rest after set i
+    (the gap to the next tap minus the next set's work) or None."""
+    taps = []
+    for i, s in enumerate(sets):
+        at = _number(s.get("rest_at"))
+        if at is not None and at >= 0:
+            section = s.get("section") if s.get("section") in SECTIONS else "main"
+            taps.append((at, i, section))
+    taps.sort()
+    rests = [None] * len(sets)
+    for (at, i, _), (next_at, j, _) in zip(taps, taps[1:]):
+        if _number(sets[j].get("reps")) is None:
+            continue
+        rests[i] = max(0, int(round(next_at - at - _set_work_seconds(sets[j]))))
+
+    sections = {}
+    if not taps:
+        return sections, rests
+    latest = taps[-1][2]
+    for section in SECTIONS:
+        own = [at for at, _, sec in taps if sec == section]
+        if not own:
+            continue
+        earlier = [at for at, _, sec in taps if sec != section and at < own[0]]
+        start = max(earlier) if earlier else 0
+        end = own[-1]
+        if section == latest and elapsed is not None and elapsed > end:
+            end = elapsed
+        sections[section] = int(round(end - start))
+    return sections, rests
+
+
 def format_live_snapshot(snapshot):
     """Text summary of the workout page's current state, sent ahead of each
     user chat message. The snapshot comes from the browser, so every field is
@@ -352,24 +403,41 @@ def format_live_snapshot(snapshot):
     elapsed = _number(snapshot.get("elapsed_seconds"))
     if elapsed is not None:
         header += f", {int(elapsed // 60)} min in"
+    exercises = snapshot.get("exercises")
+    if not isinstance(exercises, list):
+        exercises = []
+    exercises = [ex for ex in exercises[:_SNAPSHOT_MAX_EXERCISES] if isinstance(ex, dict)]
+    all_sets = []
+    for ex in exercises:
+        sets = ex.get("sets") if isinstance(ex.get("sets"), list) else []
+        ex["_sets"] = [dict(s, section=ex.get("section")) for s in sets[:_SNAPSHOT_MAX_SETS]
+                       if isinstance(s, dict)]
+        all_sets.extend(ex["_sets"])
+    sections, rests = workout_timing(all_sets, elapsed)
+    rest_after = {id(s): r for s, r in zip(all_sets, rests)}
+
+    parts = []
+    for section in SECTIONS:
+        if section in sections:
+            text = f"{SECTION_LABELS[section]} {int(sections[section] // 60)} min"
+            if elapsed is not None and section == max(sections, key=SECTIONS.index):
+                text += " so far"
+            parts.append(text)
+    if parts and (len(parts) > 1 or "main" in sections):
+        header += " (" + ", ".join(parts) + ")"
     rest = _number(snapshot.get("rest_remaining"))
     if rest is not None and rest > 0:
         header += f", rest timer: {int(rest)}s left"
     lines = [header + "]"]
 
-    exercises = snapshot.get("exercises")
-    if not isinstance(exercises, list):
-        exercises = []
-    for ex in exercises[:_SNAPSHOT_MAX_EXERCISES]:
-        if not isinstance(ex, dict):
-            continue
+    for ex in exercises:
         name = str(ex.get("name") or "").strip()[:100]
-        sets = ex.get("sets") if isinstance(ex.get("sets"), list) else []
-        set_texts = [
-            f"set {i}: {_format_logged_set(s)}"
-            for i, s in enumerate(sets[:_SNAPSHOT_MAX_SETS], start=1)
-            if isinstance(s, dict)
-        ]
+        set_texts = []
+        for i, s in enumerate(ex["_sets"], start=1):
+            text = f"set {i}: {_format_logged_set(s)}"
+            if rest_after.get(id(s)) is not None:
+                text += f", rested ~{rest_after[id(s)]} s after it"
+            set_texts.append(text)
         if name:
             label = f"{name} (added during this workout)" if ex.get("added") is True else name
             lines.append(f"{label}: " + ("; ".join(set_texts) or "no sets"))
@@ -436,6 +504,10 @@ Plan: {workout_context.get('plan_name') or 'Unknown'}. Today's workout: {workout
 Latest progress review suggestions: {review}
 
 Each of their messages starts with a [Live workout status] block showing what they have logged so far today. Use it, but don't read it back to them.
+
+Workout length: any time target for a session (for example 45 minutes, in their goals or the plan) is for the main workout only; warm-up and cool-down come on top of it. When the status block or a past workout gives the main workout's time, judge their pace by that, never by the total time.
+
+Rest: they tap a rest clock as each set ends, so the time between two rest-clock taps is their rest plus the next set itself, not all rest. "Rested ~N s" figures already take the working time out (about 3 s a rep); use those. Don't work out rest from tap gaps or the total time yourself.
 
 You can read their whole workout log with the history tools: past workouts with their dates and start times, every logged set, and their notes. When they ask about a past workout, a previous time, a past weight, or how often they train, and the answer isn't above, look it up rather than guessing or saying you can't see it. Times from the tools are already in their local time."""
 

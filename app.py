@@ -716,15 +716,28 @@ def _checkin_moment(profile, event, level):
                                        f"this week; they're on a {_checkin_week_streak(profile)}-week streak "
                                        f"of hitting their plan's days per week.")
     elif event_type == "long_rest":
+        # seconds counts from when the last set ended (its clock tap). The page
+        # can't tell when the next set started, so work_allowance is the next
+        # set's likely working time, which isn't rest (Tim, 2026-12-13).
         seconds = _number_or_none(event.get("seconds")) or 0
+        allowance = min(max(_number_or_none(event.get("work_allowance")) or 0, 0), 180)
+        rest = seconds - allowance
         prescribed = _number_or_none(event.get("prescribed_rest")) or DEFAULT_REST_SECONDS
         threshold = max(prescribed * level["long_rest_factor"], prescribed + 60)
-        if seconds < threshold:
+        if rest < threshold:
             return None
-        minutes, secs = divmod(int(seconds), 60)
-        candidates = {"long_rest": (f"It's been {minutes} min {secs} s since their last set of "
-                                    f"{exercise or 'the current exercise'}; prescribed rest is "
-                                    f"{int(prescribed)} s.")}
+        where = f"{exercise or 'the current exercise'}"
+        if allowance:
+            r_min, r_sec = divmod(int(rest), 60)
+            t_min, t_sec = divmod(int(seconds), 60)
+            text = (f"About {r_min} min {r_sec} s of rest since their last set of {where} ended "
+                    f"({t_min} min {t_sec} s since it ended, less about {int(allowance)} s for the "
+                    f"next set in case they've started it); prescribed rest is {int(prescribed)} s.")
+        else:
+            minutes, secs = divmod(int(seconds), 60)
+            text = (f"It's been {minutes} min {secs} s since their last set of {where}; "
+                    f"prescribed rest is {int(prescribed)} s.")
+        candidates = {"long_rest": text}
     elif event_type == "idle":
         seconds = _number_or_none(event.get("seconds")) or 0
         if seconds < level["idle_minutes"] * 60:
