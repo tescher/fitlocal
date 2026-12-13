@@ -2862,7 +2862,7 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
     last_perf = {}
     recent_perf = {}
     for ex in all_exercises:
-        perf = get_last_performance(profile.id, ex.exercise_name, with_numbers=True)
+        perf = get_last_performance(profile.id, ex.exercise_name)
         if perf:
             last_perf[ex.exercise_name] = perf
         recent = get_recent_performance(profile.id, ex.exercise_name, limit=3)
@@ -2940,7 +2940,7 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
         for name, sets in (resume_data or {}).items() if name not in planned_names
     ]
     for ex in added_exercises:
-        perf = get_last_performance(profile.id, ex["name"], with_numbers=True)
+        perf = get_last_performance(profile.id, ex["name"])
         if perf:
             last_perf[ex["name"]] = perf
         recent = get_recent_performance(profile.id, ex["name"], limit=3)
@@ -3637,7 +3637,7 @@ def api_workout_last_performance():
     name = (request.args.get("name") or "").strip()
     if not name or len(name) > 200:
         return jsonify({"error": "name required"}), 400
-    perf = get_last_performance(profile.id, name, with_numbers=True)
+    perf = get_last_performance(profile.id, name)
     recent = get_recent_performance(profile.id, name, limit=3)
     return jsonify({
         "last": _perf_payload(perf) if perf else None,
