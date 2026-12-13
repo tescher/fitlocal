@@ -268,6 +268,25 @@ class NextWorkoutNote(db.Model):
     note = db.Column(db.Text, nullable=False)
 
 
+class ExerciseDemo(db.Model):
+    """The form demo the user picked for an exercise: a wger.de exercise (its
+    pictures/videos load in the browser), a link of their own, or "none" to stop
+    the Add-demo prompt. Looked up by exact name, then by exercise_family(), so
+    renamed variations share it; see demos.py."""
+    __tablename__ = "exercise_demo"
+    __table_args__ = (db.UniqueConstraint("user_id", "exercise_name", name="uq_exercise_demo_user_name"),)
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user_profile.id"), nullable=False, index=True)
+    exercise_name = db.Column(db.String(200), nullable=False)
+    family = db.Column(db.String(200), nullable=False, index=True)
+    source = db.Column(db.String(10), nullable=False)  # wger / url / none
+    wger_id = db.Column(db.Integer, nullable=True)
+    url = db.Column(db.String(1000), nullable=True)
+    title = db.Column(db.String(200), nullable=True)  # wger's exercise name, shown in Settings
+    updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
+                           onupdate=lambda: datetime.now(timezone.utc))
+
+
 class ExerciseLibrary(db.Model):
     __tablename__ = "exercise_library"
     id = db.Column(db.Integer, primary_key=True)

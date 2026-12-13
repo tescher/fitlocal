@@ -45,9 +45,11 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 from models import (  # noqa: E402
     db, Account, UserProfile, WorkoutPlan, PlannedWorkout, PlannedExercise,
     WorkoutSession, LoggedSet, AIReview, FitnessTest, TrainingPhase, ExerciseLibrary,
-    NextWorkoutNote, TrainerChatMessage, AIUsage, AIJob, calculate_age,
+    NextWorkoutNote, TrainerChatMessage, AIUsage, AIJob, ExerciseDemo, calculate_age,
 )
 from extensions import login_manager, bcrypt, csrf, limiter, oauth_client  # noqa: E402
+from exercise_names import exercise_family  # noqa: E402
+import demos  # noqa: E402
 
 db.init_app(app)
 login_manager.init_app(app)
@@ -83,7 +85,11 @@ def set_security_headers(response):
         "default-src 'self'; "
         "script-src 'self' 'unsafe-inline'; "
         "style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; "
+        # Exercise demos: the browser reads wger.de's API and shows its media,
+        # or a picture/video link the user pasted (demos.py).
+        "img-src 'self' data: https:; "
+        "media-src 'self' https:; "
+        "connect-src 'self' https://wger.de; "
         "font-src 'self'; "
         "frame-ancestors 'none';"
     )
@@ -1396,21 +1402,6 @@ def get_recent_performance(user_id, exercise_name, limit=3):
                 },
             })
     return result
-
-
-def exercise_family(name):
-    """Key that links renamed variants of one exercise across plans: lower case,
-    without parentheticals ("(Stop at Upper Arms Parallel)"), dash suffixes
-    ("— TEMPO"), "with pause" and punctuation, DB -> dumbbell, plurals made
-    singular, and words sorted so word order doesn't matter."""
-    s = re.sub(r"\([^)]*\)", " ", name or "").lower()
-    s = re.split(r"\s+[—–]\s+|\s+-\s+", s)[0]   # "Press — TEMPO" -> "press"
-    s = re.sub(r"\bdb\b", "dumbbell", s)
-    s = re.sub(r"\bwith (a )?pause\b|\bpaused\b", " ", s)
-    words = re.sub(r"[^a-z0-9]+", " ", s).split()
-    # Plurals and word order: "Leg Extensions", "Bent-Over Barbell Row" / "Barbell Bent-Over Row".
-    words = [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in words]
-    return " ".join(sorted(words))
 
 
 def _logged_names(user_id):
@@ -3003,6 +2994,8 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
         selected_phase_name=selected_phase_name,
         incoming_general_note=incoming_general_note,
         incoming_specific_note=incoming_specific_note,
+        exercise_demos=demos.demo_map(
+            profile.id, [e.exercise_name for e in all_exercises] + [a["name"] for a in added_exercises]),
     )
 
 
@@ -3626,6 +3619,40 @@ def api_exercise_library():
     return jsonify(result)
 
 
+@app.route("/api/exercise/demo", methods=["GET", "POST"])
+@login_required
+def api_exercise_demo():
+    """GET ?name=: the exercise's form demo (demos.get_demo). POST JSON
+    {name, source: wger|url|none|reset, wger_id, url, title}: save the choice."""
+    profile = get_profile()
+    if not profile:
+        return jsonify({"error": "Set up your profile first."}), 400
+    if request.method == "GET":
+        name = (request.args.get("name") or "").strip()
+        if not name:
+            return jsonify({"error": "Which exercise?"}), 400
+        return jsonify(demos.get_demo(profile.id, name))
+    data = request.get_json(silent=True) or {}
+    try:
+        demo = demos.save_demo(profile.id, data.get("name"), data.get("source"),
+                               wger_id=data.get("wger_id"), url=data.get("url"),
+                               title=data.get("title"))
+    except demos.DemoError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify(demo)
+
+
+@app.route("/settings/exercise-demos/<int:demo_id>/reset", methods=["POST"])
+@login_required
+def reset_exercise_demo(demo_id):
+    profile = get_profile()
+    if not profile:
+        return redirect(url_for("setup"))
+    if demos.reset_demo(profile.id, demo_id):
+        flash("Demo choice reset.", "success")
+    return redirect(url_for("settings") + "#exercise-demos")
+
+
 @app.route("/api/workout/last-performance")
 @login_required
 def api_workout_last_performance():
@@ -3841,7 +3868,8 @@ def settings():
     profile = get_profile()
     ai_usage = _monthly_ai_usage(profile) if profile else None
     return render_template("settings.html", profile=profile, account=current_user, ai_usage=ai_usage,
-                           ai_budget=(profile.ai_budget_per_workout or DEFAULT_AI_BUDGET) if profile else None)
+                           ai_budget=(profile.ai_budget_per_workout or DEFAULT_AI_BUDGET) if profile else None,
+                           saved_demos=demos.saved_demos(profile.id) if profile else [])
 
 
 @app.route("/settings/ai-budget", methods=["POST"])
