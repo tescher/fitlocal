@@ -1116,9 +1116,10 @@ def get_next_workout(profile_id, active_plan):
     return pos["next_workout"]
 
 
-def get_last_performance(user_id, exercise_name, skip_phases=()):
+def get_last_performance(user_id, exercise_name, skip_phases=(), with_numbers=False):
     """Get the last logged sets for a specific exercise. skip_phases leaves out
-    workouts logged in those phases (e.g. recovery weeks)."""
+    workouts logged in those phases (e.g. recovery weeks); with_numbers leaves
+    out workouts whose sets for it were all saved empty."""
     query = (
         WorkoutSession.query
         .join(LoggedSet)
@@ -1128,6 +1129,8 @@ def get_last_performance(user_id, exercise_name, skip_phases=()):
             WorkoutSession.status == SESSION_STATUS_COMPLETED,
         )
     )
+    if with_numbers:
+        query = query.filter(db.or_(LoggedSet.reps_completed.isnot(None), LoggedSet.weight_lbs.isnot(None)))
     if skip_phases:
         query = query.filter(db.or_(WorkoutSession.phase_name.is_(None),
                                     WorkoutSession.phase_name.notin_(list(skip_phases))))
@@ -1176,6 +1179,33 @@ def _rep_range(reps_prescribed):
     low = int(m.group(1))
     high = int(m.group(2)) if m.group(2) else low
     return (min(low, high), max(low, high)) if low > 0 else None
+
+
+_PHASE_REPS_RE = re.compile(r"([A-Za-z][A-Za-z ]*?)\s*:\s*(\d+(?:\s*(?:-|–|—|to)\s*\d+)?)")
+
+
+def phase_reps(reps_prescribed, phase_name, phases):
+    """The reps for this phase from a prescription written per phase, like
+    "Foundation: 12-15 / Build: 10-12 / Peak: 8-10". A recovery phase uses the
+    training phase before it; an unknown phase, the first one listed. Other
+    prescriptions come back unchanged."""
+    text = str(reps_prescribed or "")
+    parts = [(label.strip().lower(), reps) for label, reps in _PHASE_REPS_RE.findall(text)]
+    if len(parts) < 2:
+        return text
+    names = [p.get("phase_name") or "" for p in phases or []]
+    order = []
+    if phase_name in names:
+        i = names.index(phase_name)
+        order = list(range(i, -1, -1)) + list(range(i + 1, len(names)))
+        order = [j for j in order if (phases[j].get("phase_type") != "recovery")] or [i]
+    candidates = [names[j] for j in order] if order else [phase_name or ""]
+    for name in candidates:
+        lowered = name.lower()
+        for label, reps in parts:
+            if label and (label in lowered or lowered.split(" ")[0] == label.split(" ")[0]):
+                return reps
+    return parts[0][1]
 
 
 def weight_step(weight, step=WEIGHT_STEP, light_step=LIGHT_WEIGHT_STEP):
@@ -1292,7 +1322,7 @@ def _parse_prefill_rules(form):
     return rules
 
 
-def get_prefill_suggestions(profile, exercises, plan):
+def get_prefill_suggestions(profile, exercises, plan, phase_name=None):
     """The workout page's prefill: {exercise name: {"normal": sets, "recovery": sets}}
     with sets keyed by set number as a string. Built from the last workout
     outside a recovery phase, so a deload doesn't hold progress back; the page
@@ -1302,7 +1332,7 @@ def get_prefill_suggestions(profile, exercises, plan):
         return {}
     rules = prefill_rules(profile)
     default_cut = rules.pop("deload_pct") / 100
-    recovery_names, cut = [], default_cut
+    recovery_names, cut, phases = [], default_cut, []
     if plan:
         try:
             phases = json.loads(plan.plan_json or "{}").get("phases", [])
@@ -1315,9 +1345,9 @@ def get_prefill_suggestions(profile, exercises, plan):
     result = {}
     for ex in exercises:
         name = ex.exercise_name if hasattr(ex, "exercise_name") else ex["name"]
-        perf = get_last_performance(profile.id, name, skip_phases=recovery_names)
+        perf = get_last_performance(profile.id, name, skip_phases=recovery_names, with_numbers=True)
         progress = getattr(ex, "exercise_type", "main") == "main"
-        reps = getattr(ex, "reps_prescribed", None)
+        reps = phase_reps(getattr(ex, "reps_prescribed", None), phase_name, phases)
         sets = getattr(ex, "sets_prescribed", None) or (ex.get("sets") if isinstance(ex, dict) else 0)
         if not perf:
             # Never done: the plan's reps (bottom of a range), no weight (Tim, 2026-12-13).
@@ -2919,7 +2949,7 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
 
     prefill = get_prefill_suggestions(
         profile, list(PlannedExercise.query.filter_by(planned_workout_id=planned_workout.id))
-        + added_exercises, active_plan)
+        + added_exercises, active_plan, phase_name=selected_phase_name)
 
     last_perf_json = json.dumps({name: _perf_payload(data) for name, data in last_perf.items()})
     recent_perf_json = json.dumps({
