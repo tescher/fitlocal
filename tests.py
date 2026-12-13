@@ -5177,3 +5177,22 @@ class TestPrefillPhaseRepsAndEmptyHistory:
             db.session.commit()
         sug = self._sug(application, profile, active_plan, pw, "Foundation")["Bench Press"]["normal"]["1"]
         assert (sug["weight"], sug["reps"]) == (None, 12)
+
+
+class TestLastTimeRowsSkipEmptyWorkouts:
+    """The "last time" rows show the last workout with numbers, matching the prefill."""
+
+    def test_workout_page_skips_a_workout_saved_empty(self, client, application, profile, active_plan):
+        with application.app_context():
+            pw = PlannedWorkout.query.filter_by(day_of_week="Workout A").first().id
+        log_session(application, profile, pw, [("Bench Press", 3)], delta_days=9)
+        empty = log_session(application, profile, pw, [("Bench Press", 3)], delta_days=2)
+        with application.app_context():
+            for s in WorkoutSession.query.get(empty).logged_sets:
+                s.weight_lbs = s.reps_completed = s.rpe = None
+            db.session.commit()
+            nine_days = (date.today() - timedelta(days=9)).strftime("%b %d")
+        html = client.get("/workout/today?show=0").data.decode()
+        last = json.loads(re.search(r"const lastPerfData = (.*);", html).group(1))
+        assert last["Bench Press"]["date"] == nine_days
+        assert last["Bench Press"]["sets"]["1"]["weight"] == 135
