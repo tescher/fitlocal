@@ -5103,3 +5103,77 @@ class TestPrefillWithoutHistory:
             UserProfile.query.get(profile).prefill_suggestions = False
             db.session.commit()
         assert self._sug(application, profile, active_plan) == {}
+
+
+class TestPrefillPhaseRepsAndEmptyHistory:
+    """Tim 2026-12-13 (Incline Dumbbell Press): reps written per phase, and a
+    past workout that saved the exercise's sets empty."""
+    PHASES = [
+        {"phase_name": "Foundation", "phase_type": "progressive"},
+        {"phase_name": "Recovery Week 1", "phase_type": "recovery"},
+        {"phase_name": "Build Phase", "phase_type": "progressive"},
+        {"phase_name": "Recovery Week 2", "phase_type": "recovery"},
+        {"phase_name": "Peak", "phase_type": "progressive"},
+    ]
+    REPS = "Foundation: 12-15 / Build: 10-12 / Peak: 8-10"
+
+    def test_phase_reps(self):
+        from app import phase_reps
+        assert phase_reps(self.REPS, "Foundation", self.PHASES) == "12-15"
+        assert phase_reps(self.REPS, "Build Phase", self.PHASES) == "10-12"
+        assert phase_reps(self.REPS, "Peak", self.PHASES) == "8-10"
+        # a recovery week uses the phase before it
+        assert phase_reps(self.REPS, "Recovery Week 2", self.PHASES) == "10-12"
+        # unknown phase or none: the first one
+        assert phase_reps(self.REPS, None, self.PHASES) == "12-15"
+        assert phase_reps("8-12", "Peak", self.PHASES) == "8-12"
+
+    def _plan_with_phase_reps(self, application, plan_id):
+        with application.app_context():
+            plan = WorkoutPlan.query.get(plan_id)
+            data = json.loads(plan.plan_json)
+            data["phases"] = self.PHASES
+            plan.plan_json = json.dumps(data)
+            ex = PlannedExercise.query.filter_by(exercise_name="Bench Press").first()
+            ex.reps_prescribed = self.REPS
+            db.session.commit()
+            return ex.planned_workout_id
+
+    def _sug(self, application, profile, plan_id, pw, phase):
+        from app import get_prefill_suggestions
+        with application.app_context():
+            exercises = PlannedExercise.query.filter_by(planned_workout_id=pw).all()
+            return get_prefill_suggestions(UserProfile.query.get(profile), exercises,
+                                           WorkoutPlan.query.get(plan_id), phase_name=phase)
+
+    def test_no_history_uses_the_phase_reps(self, application, profile, active_plan):
+        pw = self._plan_with_phase_reps(application, active_plan)
+        assert self._sug(application, profile, active_plan, pw, "Build Phase")["Bench Press"]["normal"]["1"]["reps"] == 10
+
+    def test_progression_uses_the_phase_range(self, application, profile, active_plan):
+        pw = self._plan_with_phase_reps(application, active_plan)
+        log_session(application, profile, pw, [("Bench Press", 3)], delta_days=2)  # 135 x 10 @ 7
+        sug = self._sug(application, profile, active_plan, pw, "Peak")["Bench Press"]["normal"]["1"]
+        assert (sug["weight"], sug["reps"]) == (140, 8)
+
+    def test_empty_past_sets_are_skipped(self, application, profile, active_plan):
+        pw = self._plan_with_phase_reps(application, active_plan)
+        log_session(application, profile, pw, [("Bench Press", 3)], delta_days=9)
+        empty = log_session(application, profile, pw, [("Bench Press", 3)], delta_days=2)
+        with application.app_context():
+            for s in WorkoutSession.query.get(empty).logged_sets:
+                s.weight_lbs = s.reps_completed = s.rpe = None
+            db.session.commit()
+        sug = self._sug(application, profile, active_plan, pw, "Foundation")["Bench Press"]["normal"]["1"]
+        assert sug["weight"] == 135  # from the workout with numbers (10 reps, range 12-15)
+        assert sug["reps"] == 11
+
+    def test_only_empty_history_uses_the_plan(self, application, profile, active_plan):
+        pw = self._plan_with_phase_reps(application, active_plan)
+        empty = log_session(application, profile, pw, [("Bench Press", 3)], delta_days=2)
+        with application.app_context():
+            for s in WorkoutSession.query.get(empty).logged_sets:
+                s.weight_lbs = s.reps_completed = s.rpe = None
+            db.session.commit()
+        sug = self._sug(application, profile, active_plan, pw, "Foundation")["Bench Press"]["normal"]["1"]
+        assert (sug["weight"], sug["reps"]) == (None, 12)
