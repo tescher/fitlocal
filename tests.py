@@ -2421,7 +2421,7 @@ class TestAddExerciseDuringWorkout:
         assert len(body["recent"]) == 1
 
     def test_last_performance_api_with_no_history(self, client, profile):
-        assert client.get("/api/workout/last-performance?name=Nope").get_json() == {"last": None, "recent": []}
+        assert client.get("/api/workout/last-performance?name=Nope").get_json() == {"last": None, "recent": [], "prefill": None}
 
     def test_last_performance_api_is_per_user(self, client, application, profile, upper_body):
         with application.app_context():
@@ -4844,3 +4844,336 @@ class TestCoachTiming:
         assert listed["main_minutes"] == 30
         leg = next(e for e in details["exercises"] if e["name"] == "Leg Extension")
         assert "rested ~1670 s after it" in leg["sets"][0]
+
+
+# ---------------------------------------------------------------------------
+# Suggested weight and reps (prefill), Tim 2026-12-13
+# ---------------------------------------------------------------------------
+
+def _last(*sets):
+    """get_last_performance()-shaped sets: (weight, reps, rpe) per set."""
+    return {i: {"weight": w, "reps": r, "rpe": rpe, "weight_b": None, "reps_b": None, "notes": ""}
+            for i, (w, r, rpe) in enumerate(sets, start=1)}
+
+
+class TestSuggestSets:
+    """suggest_sets(): last time's numbers plus double progression."""
+
+    def _suggest(self, last, reps="8-10", sets=3, **kw):
+        from app import suggest_sets
+        return suggest_sets(last, reps, sets, **kw)
+
+    def test_adds_weight_when_every_set_hit_the_top_at_easy_rpe(self):
+        s = self._suggest(_last((135, 10, 7), (135, 10, 7), (135, 10, 7)))
+        assert [(v["weight"], v["reps"]) for v in s.values()] == [(140, 8)] * 3
+
+    def test_fixed_reps_add_weight_at_rpe_7(self):
+        s = self._suggest(_last((50, 8, 7), (50, 8, 7), (50, 8, 6.5)), reps="8")
+        assert s[1]["weight"] == 55 and s[1]["reps"] == 8
+
+    def test_hard_top_sets_keep_the_weight(self):
+        s = self._suggest(_last((135, 10, 9), (135, 10, 9), (135, 10, 9)))
+        assert [(v["weight"], v["reps"]) for v in s.values()] == [(135, 10)] * 3
+
+    def test_one_more_rep_inside_the_range(self):
+        s = self._suggest(_last((135, 10, 8), (135, 9, 8), (135, 8, 9.5)))
+        assert [(v["weight"], v["reps"]) for v in s.values()] == [(135, 10), (135, 10), (135, 8)]
+
+    def test_missing_rpe_counts_as_easy(self):
+        s = self._suggest(_last((135, 10, None), (135, 10, None), (135, 10, None)))
+        assert s[1]["weight"] == 140
+
+    def test_light_weights_go_up_by_2_5(self):
+        s = self._suggest(_last((15, 10, 7), (15, 10, 7), (15, 10, 7)))
+        assert s[1]["weight"] == 17.5
+
+    def test_bodyweight_adds_a_rep_and_keeps_no_weight(self):
+        s = self._suggest(_last((None, 10, 7), (None, 10, 7), (None, 10, 7)), reps="6-10")
+        assert s[1]["weight"] is None and s[1]["reps"] == 11
+
+    def test_extra_sets_repeat_the_last_suggestion(self):
+        s = self._suggest(_last((135, 9, 8), (135, 8, 8)), sets=4)
+        assert sorted(s) == [1, 2, 3, 4]
+        assert s[3] == s[2] == s[4]
+
+    def test_unparseable_reps_repeat_last_time(self):
+        s = self._suggest(_last((25, 30, 6)), reps="AMRAP", sets=1)
+        assert (s[1]["weight"], s[1]["reps"]) == (25, 30)
+
+    def test_warmup_repeats_last_time(self):
+        s = self._suggest(_last((10, 10, 5)), reps="8-10", sets=1, progress=False)
+        assert (s[1]["weight"], s[1]["reps"]) == (10, 10)
+
+    def test_recovery_cuts_the_weight_and_keeps_reps(self):
+        s = self._suggest(_last((135, 10, 7), (135, 10, 7), (135, 10, 7)), recovery_cut=0.4)
+        assert (s[1]["weight"], s[1]["reps"]) == (80, 10)
+
+    def test_superset_b_repeats_last_time(self):
+        last = _last((135, 10, 7))
+        last[1].update(weight_b=30, reps_b=12)
+        s = self._suggest(last, sets=1)
+        assert (s[1]["weight_b"], s[1]["reps_b"]) == (30, 12)
+
+
+class TestRecoveryCut:
+    def test_reads_the_percent_from_the_phase(self):
+        from app import recovery_cut
+        assert recovery_cut("Deload week: reduce all working weights by 40%, drop to 2 sets") == 0.4
+        assert recovery_cut("2 sets at 30% lighter") == 0.3
+
+    def test_defaults_to_40_percent(self):
+        from app import recovery_cut
+        assert recovery_cut("Lighter week") == 0.4
+        assert recovery_cut(None) == 0.4
+
+
+class TestPrefillOnWorkoutPage:
+    def _upper(self, application):
+        with application.app_context():
+            return PlannedWorkout.query.filter_by(day_of_week="Workout A").first().id
+
+    def test_suggestions_are_placeholders_marked_prefill(self, client, application, profile, active_plan):
+        log_session(application, profile, self._upper(application), [("Bench Press", 3)], delta_days=2)
+        html = client.get("/workout/today?show=0").data.decode()
+        prefill = json.loads(re.search(r"const PREFILL = (.*);", html).group(1))
+        # 135 x 10 at RPE 7 on an 8-10 range: add 5 lbs, back to 8 reps
+        assert prefill["Bench Press"]["normal"]["1"] == {"weight": 140, "reps": 8, "weight_b": None, "reps_b": None}
+        assert 'value="140"' not in html  # a placeholder, never a value until confirmed
+
+    def test_no_history_prefills_the_plans_reps_only(self, client, profile, active_plan):
+        html = client.get("/workout/today?show=0").data.decode()
+        prefill = json.loads(re.search(r"const PREFILL = (.*);", html).group(1))
+        assert prefill["Bench Press"]["normal"]["1"] == {"weight": None, "reps": 8, "weight_b": None, "reps_b": None}
+
+    def test_setting_off_hides_prefill(self, client, application, profile, active_plan):
+        log_session(application, profile, self._upper(application), [("Bench Press", 3)], delta_days=2)
+        with application.app_context():
+            UserProfile.query.get(profile).prefill_suggestions = False
+            db.session.commit()
+        html = client.get("/workout/today?show=0").data.decode()
+        assert "const PREFILL = {};" in html
+
+    def test_recovery_phase_suggestions_come_from_the_last_progressive_workout(
+            self, client, application, profile, phased_plan):
+        pw = self._upper(application)
+        ws = log_session(application, profile, pw, [("Bench Press", 3)], delta_days=4)
+        deload = log_session(application, profile, pw, [("Bench Press", 2)], delta_days=2)
+        with application.app_context():
+            WorkoutSession.query.get(ws).phase_name = "Foundation"
+            d = WorkoutSession.query.get(deload)
+            d.phase_name = "Recovery Week 1"
+            for s in d.logged_sets:
+                s.weight_lbs = 80
+            db.session.commit()
+            from app import get_prefill_suggestions, get_profile
+            p = UserProfile.query.get(profile)
+            exercises = PlannedExercise.query.filter_by(planned_workout_id=pw).all()
+            plan = WorkoutPlan.query.get(phased_plan)
+            sug = get_prefill_suggestions(p, exercises, plan)
+        assert sug["Bench Press"]["normal"]["1"]["weight"] == 140
+        assert sug["Bench Press"]["recovery"]["1"]["weight"] == 80
+
+
+class TestPrefillSetting:
+    def test_defaults_on(self, application, profile):
+        with application.app_context():
+            assert UserProfile.query.get(profile).prefill_suggestions is True
+
+    def test_profile_form_turns_it_off_and_on(self, client, application, profile):
+        form = {"name": "Tim", "age": "35", "sex": "Male",
+                "fitness_level": "Intermediate", "goals": "Build muscle"}
+        assert 'name="prefill_suggestions"' in client.get("/setup").data.decode()
+        client.post("/setup", data=form)  # an unticked checkbox posts nothing
+        with application.app_context():
+            assert UserProfile.query.get(profile).prefill_suggestions is False
+        client.post("/setup", data=dict(form, prefill_suggestions="on"))
+        with application.app_context():
+            assert UserProfile.query.get(profile).prefill_suggestions is True
+
+    def test_startup_migration_adds_the_column(self):
+        src = _read("app.py")
+        assert "ADD COLUMN prefill_suggestions BOOLEAN" in src
+
+    def test_prefill_color_token_has_a_dark_value(self):
+        css = _read("static/style.css")
+        assert css.count("--prefill-text:") == 3
+
+
+class TestPrefillRulesInProfile:
+    """Tim 2026-12-13: the add-weight RPE, the weight steps and the default
+    deload cut are adjustable on Edit Profile."""
+    FORM = {"name": "Tim", "age": "35", "sex": "Male", "fitness_level": "Intermediate",
+            "goals": "Build muscle", "prefill_suggestions": "on"}
+
+    def _suggest(self, last, **kw):
+        from app import suggest_sets
+        return suggest_sets(last, "8-10", 3, **kw)
+
+    def test_defaults(self, application, profile):
+        with application.app_context():
+            p = UserProfile.query.get(profile)
+            assert (p.prefill_max_rpe, p.prefill_weight_step, p.prefill_light_step, p.prefill_deload_pct) \
+                == (7, 5, 2.5, 40)
+
+    def test_max_rpe_is_used(self):
+        last = _last((135, 10, 8), (135, 10, 8), (135, 10, 8))
+        assert self._suggest(last)[1]["weight"] == 135
+        assert self._suggest(last, max_rpe=8)[1]["weight"] == 140
+
+    def test_weight_steps_are_used(self):
+        last = _last((135, 10, 7), (135, 10, 7), (135, 10, 7))
+        assert self._suggest(last, step=10)[1]["weight"] == 145
+        light = _last((15, 10, 7), (15, 10, 7), (15, 10, 7))
+        assert self._suggest(light, light_step=5)[1]["weight"] == 20
+
+    def test_default_deload_pct_is_used_when_the_phase_doesnt_say(self):
+        from app import recovery_cut
+        assert recovery_cut("Lighter week", default=0.3) == 0.3
+        assert recovery_cut("reduce by 40%", default=0.3) == 0.4
+
+    def test_profile_form_saves_them(self, client, application, profile):
+        page = client.get("/setup").data.decode()
+        for field in ("prefill_max_rpe", "prefill_weight_step", "prefill_light_step", "prefill_deload_pct"):
+            assert f'name="{field}"' in page
+        client.post("/setup", data=dict(self.FORM, prefill_max_rpe="8.5", prefill_weight_step="10",
+                                        prefill_light_step="5", prefill_deload_pct="30"))
+        with application.app_context():
+            p = UserProfile.query.get(profile)
+            assert (p.prefill_max_rpe, p.prefill_weight_step, p.prefill_light_step, p.prefill_deload_pct) \
+                == (8.5, 10, 5, 30)
+
+    def test_bad_values_are_refused(self, client, application, profile):
+        r = client.post("/setup", data=dict(self.FORM, prefill_weight_step="0"), follow_redirects=True)
+        assert b"Weight step" in r.data
+        with application.app_context():
+            assert UserProfile.query.get(profile).prefill_weight_step == 5
+
+    def test_workout_page_uses_the_profile(self, client, application, profile, active_plan):
+        with application.app_context():
+            pw = PlannedWorkout.query.filter_by(day_of_week="Workout A").first().id
+            UserProfile.query.get(profile).prefill_weight_step = 10
+            db.session.commit()
+        log_session(application, profile, pw, [("Bench Press", 3)], delta_days=2)
+        html = client.get("/workout/today?show=0").data.decode()
+        prefill = json.loads(re.search(r"const PREFILL = (.*);", html).group(1))
+        assert prefill["Bench Press"]["normal"]["1"]["weight"] == 145
+
+    def test_startup_migration_adds_the_columns(self):
+        src = _read("app.py")
+        assert 'ALTER TABLE user_profile ADD COLUMN {col} {ddl}' in src
+        for col in ("prefill_max_rpe", "prefill_weight_step", "prefill_light_step", "prefill_deload_pct"):
+            assert f'("{col}", "' in src
+
+
+class TestPrefillWithoutHistory:
+    """Tim 2026-12-13: with no history, suggest the plan's reps (no weight)."""
+
+    def _sug(self, application, profile, plan_id, day="Workout A"):
+        from app import get_prefill_suggestions
+        with application.app_context():
+            pw = PlannedWorkout.query.filter_by(day_of_week=day).first()
+            exercises = PlannedExercise.query.filter_by(planned_workout_id=pw.id).all()
+            return get_prefill_suggestions(UserProfile.query.get(profile), exercises,
+                                           WorkoutPlan.query.get(plan_id))
+
+    def test_bottom_of_the_range_and_no_weight(self, application, profile, active_plan):
+        sug = self._sug(application, profile, active_plan)
+        assert sug["Bench Press"]["normal"] == {
+            str(n): {"weight": None, "reps": 8, "weight_b": None, "reps_b": None} for n in (1, 2, 3)}
+        assert sug["Bench Press"]["recovery"] == sug["Bench Press"]["normal"]
+
+    def test_fixed_reps(self, application, profile, active_plan):
+        assert self._sug(application, profile, active_plan, "Workout C")["Burpees"]["normal"]["1"]["reps"] == 10
+
+    def test_no_numbers_no_suggestion(self, application, profile, active_plan):
+        with application.app_context():
+            ex = PlannedExercise.query.filter_by(exercise_name="Pull-Ups").first()
+            ex.reps_prescribed = "AMRAP"
+            db.session.commit()
+        assert "Pull-Ups" not in self._sug(application, profile, active_plan)
+
+    def test_history_still_wins(self, application, profile, active_plan):
+        with application.app_context():
+            pw = PlannedWorkout.query.filter_by(day_of_week="Workout A").first().id
+        log_session(application, profile, pw, [("Bench Press", 3)], delta_days=2)
+        assert self._sug(application, profile, active_plan)["Bench Press"]["normal"]["1"]["weight"] == 140
+
+    def test_setting_off(self, application, profile, active_plan):
+        with application.app_context():
+            UserProfile.query.get(profile).prefill_suggestions = False
+            db.session.commit()
+        assert self._sug(application, profile, active_plan) == {}
+
+
+class TestPrefillPhaseRepsAndEmptyHistory:
+    """Tim 2026-12-13 (Incline Dumbbell Press): reps written per phase, and a
+    past workout that saved the exercise's sets empty."""
+    PHASES = [
+        {"phase_name": "Foundation", "phase_type": "progressive"},
+        {"phase_name": "Recovery Week 1", "phase_type": "recovery"},
+        {"phase_name": "Build Phase", "phase_type": "progressive"},
+        {"phase_name": "Recovery Week 2", "phase_type": "recovery"},
+        {"phase_name": "Peak", "phase_type": "progressive"},
+    ]
+    REPS = "Foundation: 12-15 / Build: 10-12 / Peak: 8-10"
+
+    def test_phase_reps(self):
+        from app import phase_reps
+        assert phase_reps(self.REPS, "Foundation", self.PHASES) == "12-15"
+        assert phase_reps(self.REPS, "Build Phase", self.PHASES) == "10-12"
+        assert phase_reps(self.REPS, "Peak", self.PHASES) == "8-10"
+        # a recovery week uses the phase before it
+        assert phase_reps(self.REPS, "Recovery Week 2", self.PHASES) == "10-12"
+        # unknown phase or none: the first one
+        assert phase_reps(self.REPS, None, self.PHASES) == "12-15"
+        assert phase_reps("8-12", "Peak", self.PHASES) == "8-12"
+
+    def _plan_with_phase_reps(self, application, plan_id):
+        with application.app_context():
+            plan = WorkoutPlan.query.get(plan_id)
+            data = json.loads(plan.plan_json)
+            data["phases"] = self.PHASES
+            plan.plan_json = json.dumps(data)
+            ex = PlannedExercise.query.filter_by(exercise_name="Bench Press").first()
+            ex.reps_prescribed = self.REPS
+            db.session.commit()
+            return ex.planned_workout_id
+
+    def _sug(self, application, profile, plan_id, pw, phase):
+        from app import get_prefill_suggestions
+        with application.app_context():
+            exercises = PlannedExercise.query.filter_by(planned_workout_id=pw).all()
+            return get_prefill_suggestions(UserProfile.query.get(profile), exercises,
+                                           WorkoutPlan.query.get(plan_id), phase_name=phase)
+
+    def test_no_history_uses_the_phase_reps(self, application, profile, active_plan):
+        pw = self._plan_with_phase_reps(application, active_plan)
+        assert self._sug(application, profile, active_plan, pw, "Build Phase")["Bench Press"]["normal"]["1"]["reps"] == 10
+
+    def test_progression_uses_the_phase_range(self, application, profile, active_plan):
+        pw = self._plan_with_phase_reps(application, active_plan)
+        log_session(application, profile, pw, [("Bench Press", 3)], delta_days=2)  # 135 x 10 @ 7
+        sug = self._sug(application, profile, active_plan, pw, "Peak")["Bench Press"]["normal"]["1"]
+        assert (sug["weight"], sug["reps"]) == (140, 8)
+
+    def test_empty_past_sets_are_skipped(self, application, profile, active_plan):
+        pw = self._plan_with_phase_reps(application, active_plan)
+        log_session(application, profile, pw, [("Bench Press", 3)], delta_days=9)
+        empty = log_session(application, profile, pw, [("Bench Press", 3)], delta_days=2)
+        with application.app_context():
+            for s in WorkoutSession.query.get(empty).logged_sets:
+                s.weight_lbs = s.reps_completed = s.rpe = None
+            db.session.commit()
+        sug = self._sug(application, profile, active_plan, pw, "Foundation")["Bench Press"]["normal"]["1"]
+        assert sug["weight"] == 135  # from the workout with numbers (10 reps, range 12-15)
+        assert sug["reps"] == 11
+
+    def test_only_empty_history_uses_the_plan(self, application, profile, active_plan):
+        pw = self._plan_with_phase_reps(application, active_plan)
+        empty = log_session(application, profile, pw, [("Bench Press", 3)], delta_days=2)
+        with application.app_context():
+            for s in WorkoutSession.query.get(empty).logged_sets:
+                s.weight_lbs = s.reps_completed = s.rpe = None
+            db.session.commit()
+        sug = self._sug(application, profile, active_plan, pw, "Foundation")["Bench Press"]["normal"]["1"]
+        assert (sug["weight"], sug["reps"]) == (None, 12)

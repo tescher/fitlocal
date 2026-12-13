@@ -123,6 +123,18 @@ with app.app_context():
                     "ALTER TABLE user_profile ADD COLUMN trainer_style VARCHAR(20) DEFAULT 'encouraging'"
                 ))
                 conn.commit()
+            if "prefill_suggestions" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE user_profile ADD COLUMN prefill_suggestions BOOLEAN DEFAULT 1"
+                ))
+                conn.commit()
+            for col, ddl in (("prefill_max_rpe", "FLOAT DEFAULT 7.0"),
+                             ("prefill_weight_step", "FLOAT DEFAULT 5.0"),
+                             ("prefill_light_step", "FLOAT DEFAULT 2.5"),
+                             ("prefill_deload_pct", "INTEGER DEFAULT 40")):
+                if col not in cols:
+                    conn.execute(text(f"ALTER TABLE user_profile ADD COLUMN {col} {ddl}"))
+                    conn.commit()
 
         # Add kind to trainer_chat_message if missing (check-ins vs chat replies)
         if insp.has_table("trainer_chat_message"):
@@ -1104,9 +1116,11 @@ def get_next_workout(profile_id, active_plan):
     return pos["next_workout"]
 
 
-def get_last_performance(user_id, exercise_name):
-    """Get the last logged sets for a specific exercise."""
-    last_session = (
+def get_last_performance(user_id, exercise_name, skip_phases=(), with_numbers=False):
+    """Get the last logged sets for a specific exercise. skip_phases leaves out
+    workouts logged in those phases (e.g. recovery weeks); with_numbers leaves
+    out workouts whose sets for it were all saved empty."""
+    query = (
         WorkoutSession.query
         .join(LoggedSet)
         .filter(
@@ -1114,9 +1128,13 @@ def get_last_performance(user_id, exercise_name):
             LoggedSet.exercise_name == exercise_name,
             WorkoutSession.status == SESSION_STATUS_COMPLETED,
         )
-        .order_by(WorkoutSession.date.desc(), WorkoutSession.id.desc())
-        .first()
     )
+    if with_numbers:
+        query = query.filter(db.or_(LoggedSet.reps_completed.isnot(None), LoggedSet.weight_lbs.isnot(None)))
+    if skip_phases:
+        query = query.filter(db.or_(WorkoutSession.phase_name.is_(None),
+                                    WorkoutSession.phase_name.notin_(list(skip_phases))))
+    last_session = query.order_by(WorkoutSession.date.desc(), WorkoutSession.id.desc()).first()
     if not last_session:
         return None
     sets = [s for s in last_session.logged_sets if s.exercise_name == exercise_name]
@@ -1136,6 +1154,213 @@ def get_last_performance(user_id, exercise_name):
             for s in sets
         },
     }
+
+
+# --- Suggested weight and reps (the workout page's prefill) -----------------
+# Double progression from the last workout outside a recovery week: one more
+# rep per set until every set reaches the top of the plan's rep range at an
+# easy enough RPE, then add weight and go back to the bottom of the range.
+# Defaults; each profile can change them on Edit Profile (UserProfile.prefill_*).
+PROGRESSION_MAX_RPE = 7          # "3x8 at RPE 7 or less, then add weight"; no RPE logged counts as easy
+WEIGHT_STEP = 5.0                # lbs added
+LIGHT_WEIGHT_STEP = 2.5          # lbs added under LIGHT_WEIGHT_LBS
+LIGHT_WEIGHT_LBS = 25
+DEFAULT_RECOVERY_CUT = 0.4       # a deload phase that doesn't say how much lighter
+_REP_RANGE_RE = re.compile(r"(\d+)(?:\s*(?:-|–|—|to)\s*(\d+))?")
+_RECOVERY_CUT_RE = re.compile(r"(\d{1,2})\s*%")
+
+
+def _rep_range(reps_prescribed):
+    """(low, high) reps from a prescription like "8-12", "8", "10 each side";
+    None for "AMRAP", "to failure" and the like."""
+    m = _REP_RANGE_RE.search(str(reps_prescribed or ""))
+    if not m:
+        return None
+    low = int(m.group(1))
+    high = int(m.group(2)) if m.group(2) else low
+    return (min(low, high), max(low, high)) if low > 0 else None
+
+
+_PHASE_REPS_RE = re.compile(r"([A-Za-z][A-Za-z ]*?)\s*:\s*(\d+(?:\s*(?:-|–|—|to)\s*\d+)?)")
+
+
+def phase_reps(reps_prescribed, phase_name, phases):
+    """The reps for this phase from a prescription written per phase, like
+    "Foundation: 12-15 / Build: 10-12 / Peak: 8-10". A recovery phase uses the
+    training phase before it; an unknown phase, the first one listed. Other
+    prescriptions come back unchanged."""
+    text = str(reps_prescribed or "")
+    parts = [(label.strip().lower(), reps) for label, reps in _PHASE_REPS_RE.findall(text)]
+    if len(parts) < 2:
+        return text
+    names = [p.get("phase_name") or "" for p in phases or []]
+    order = []
+    if phase_name in names:
+        i = names.index(phase_name)
+        order = list(range(i, -1, -1)) + list(range(i + 1, len(names)))
+        order = [j for j in order if (phases[j].get("phase_type") != "recovery")] or [i]
+    candidates = [names[j] for j in order] if order else [phase_name or ""]
+    for name in candidates:
+        lowered = name.lower()
+        for label, reps in parts:
+            if label and (label in lowered or lowered.split(" ")[0] == label.split(" ")[0]):
+                return reps
+    return parts[0][1]
+
+
+def weight_step(weight, step=WEIGHT_STEP, light_step=LIGHT_WEIGHT_STEP):
+    """How much weight to add: light_step under LIGHT_WEIGHT_LBS, otherwise step."""
+    return light_step if weight < LIGHT_WEIGHT_LBS else step
+
+
+def _round_weight(weight, step=WEIGHT_STEP, light_step=LIGHT_WEIGHT_STEP):
+    inc = weight_step(weight, step, light_step)
+    return float(max(inc, round(weight / inc) * inc))
+
+
+def recovery_cut(phase_description, default=DEFAULT_RECOVERY_CUT):
+    """How much lighter a recovery phase goes, from its description ("reduce all
+    working weights by 40%", "30% lighter"); default when it doesn't say."""
+    m = _RECOVERY_CUT_RE.search(phase_description or "")
+    if m and 5 <= int(m.group(1)) <= 70:
+        return int(m.group(1)) / 100
+    return default
+
+
+def suggest_sets(last_sets, reps_prescribed, sets_prescribed, *, progress=True, recovery_cut=None,
+                 max_rpe=PROGRESSION_MAX_RPE, step=WEIGHT_STEP, light_step=LIGHT_WEIGHT_STEP):
+    """Suggested {set_number: {weight, reps, weight_b, reps_b}} from last time's
+    sets (get_last_performance()["sets"]). Sets past last time's count repeat
+    its last suggestion. A None weight is bodyweight. progress=False (warm-up,
+    cool-down) repeats last time; recovery_cut takes that share off the weight
+    and keeps last time's reps."""
+    numbers = sorted(n for n, v in last_sets.items() if v.get("reps") or v.get("weight"))
+    if not numbers:
+        return {}
+    num = lambda v: float(v) if v not in (None, "") else None
+    rep_range = _rep_range(reps_prescribed) if progress and recovery_cut is None else None
+    working = [last_sets[n] for n in numbers]
+    add_weight = False
+    if rep_range:
+        low, high = rep_range
+        add_weight = all((num(v.get("reps")) or 0) >= high
+                         and (num(v.get("rpe")) is None or num(v.get("rpe")) <= max_rpe)
+                         for v in working)
+
+    def one(v):
+        weight, reps, rpe = num(v.get("weight")), num(v.get("reps")), num(v.get("rpe"))
+        weighted = weight is not None and weight > 0
+        if recovery_cut is not None and weighted:
+            weight = _round_weight(weight * (1 - recovery_cut), step, light_step)
+        elif rep_range and reps is not None:
+            low, high = rep_range
+            easy = rpe is None or rpe <= max_rpe + 1
+            if add_weight and weighted:
+                weight, reps = weight + weight_step(weight, step, light_step), low
+            elif add_weight:
+                reps = reps + 1            # bodyweight: keep adding reps
+            elif easy and reps < high:
+                reps = reps + 1
+        weight_b = num(v.get("weight_b"))
+        if recovery_cut is not None and weight_b:
+            weight_b = _round_weight(weight_b * (1 - recovery_cut), step, light_step)
+        clean = lambda x: (int(x) if x is not None and float(x).is_integer() else x)
+        return {"weight": clean(weight) if weight else None, "reps": clean(reps),
+                "weight_b": clean(weight_b) if weight_b else None, "reps_b": clean(num(v.get("reps_b")))}
+
+    result = {n: one(last_sets[n]) for n in numbers}
+    last = result[numbers[-1]]
+    for n in range(1, max(sets_prescribed or 0, numbers[-1]) + 1):
+        result.setdefault(n, dict(last))
+    return dict(sorted(result.items()))
+
+
+def plan_suggestion(reps_prescribed, sets_prescribed):
+    """Suggestion for an exercise with no history: the bottom of the plan's rep
+    range for each set and no weight, keyed by set number as a string; {} when
+    the prescription has no number ("AMRAP")."""
+    rep_range = _rep_range(reps_prescribed)
+    if not rep_range or not sets_prescribed:
+        return {}
+    return {str(n): {"weight": None, "reps": rep_range[0], "weight_b": None, "reps_b": None}
+            for n in range(1, sets_prescribed + 1)}
+
+
+# Edit Profile's prefill rule fields: (form/column name, label, low, high, default).
+PREFILL_RULE_FIELDS = (
+    ("prefill_max_rpe", "Add-weight RPE", 5, 10, PROGRESSION_MAX_RPE),
+    ("prefill_weight_step", "Weight step", 0.5, 50, WEIGHT_STEP),
+    ("prefill_light_step", "Light weight step", 0.5, 50, LIGHT_WEIGHT_STEP),
+    ("prefill_deload_pct", "Deload cut", 5, 70, int(DEFAULT_RECOVERY_CUT * 100)),
+)
+
+
+def prefill_rules(profile):
+    """The profile's progression rules for suggest_sets(), defaults filling gaps."""
+    value = lambda name, default: getattr(profile, name, None) if getattr(profile, name, None) is not None else default
+    return {"max_rpe": value("prefill_max_rpe", PROGRESSION_MAX_RPE),
+            "step": value("prefill_weight_step", WEIGHT_STEP),
+            "light_step": value("prefill_light_step", LIGHT_WEIGHT_STEP),
+            "deload_pct": value("prefill_deload_pct", int(DEFAULT_RECOVERY_CUT * 100))}
+
+
+def _parse_prefill_rules(form):
+    """Edit Profile's prefill rule fields as {column: value}; a blank field keeps
+    the default. Raises ValueError naming the field for a bad value."""
+    rules = {}
+    for name, label, low, high, default in PREFILL_RULE_FIELDS:
+        raw = (form.get(name) or "").strip()
+        try:
+            number = float(raw) if raw else float(default)
+        except ValueError:
+            raise ValueError(f"{label} must be a number.")
+        if not low <= number <= high:
+            raise ValueError(f"{label} must be between {low:g} and {high:g}.")
+        if name == "prefill_max_rpe" and number * 2 != int(number * 2):
+            raise ValueError(f"{label} must be a whole or half number, like 7 or 7.5.")
+        rules[name] = int(number) if name == "prefill_deload_pct" else number
+    return rules
+
+
+def get_prefill_suggestions(profile, exercises, plan, phase_name=None):
+    """The workout page's prefill: {exercise name: {"normal": sets, "recovery": sets}}
+    with sets keyed by set number as a string. Built from the last workout
+    outside a recovery phase, so a deload doesn't hold progress back; the page
+    picks "recovery" when its phase dropdown is on a recovery phase. An exercise
+    never done gets plan_suggestion(). Empty when the profile has prefill turned off."""
+    if profile.prefill_suggestions is False:
+        return {}
+    rules = prefill_rules(profile)
+    default_cut = rules.pop("deload_pct") / 100
+    recovery_names, cut, phases = [], default_cut, []
+    if plan:
+        try:
+            phases = json.loads(plan.plan_json or "{}").get("phases", [])
+        except (TypeError, ValueError):
+            phases = []
+        recovery = [p for p in phases if p.get("phase_type") == "recovery" and p.get("phase_name")]
+        recovery_names = [p["phase_name"] for p in recovery]
+        if recovery:
+            cut = recovery_cut(recovery[0].get("description"), default=default_cut)
+    result = {}
+    for ex in exercises:
+        name = ex.exercise_name if hasattr(ex, "exercise_name") else ex["name"]
+        perf = get_last_performance(profile.id, name, skip_phases=recovery_names, with_numbers=True)
+        progress = getattr(ex, "exercise_type", "main") == "main"
+        reps = phase_reps(getattr(ex, "reps_prescribed", None), phase_name, phases)
+        sets = getattr(ex, "sets_prescribed", None) or (ex.get("sets") if isinstance(ex, dict) else 0)
+        if not perf:
+            # Never done: the plan's reps (bottom of a range), no weight (Tim, 2026-12-13).
+            first = plan_suggestion(reps, sets)
+            if first:
+                result[name] = {"normal": first, "recovery": first}
+            continue
+        normal = suggest_sets(perf["sets"], reps, sets, progress=progress, **rules)
+        deload = suggest_sets(perf["sets"], reps, sets, recovery_cut=cut, **rules) if progress else normal
+        if normal:
+            result[name] = {"normal": {str(k): v for k, v in normal.items()},
+                            "recovery": {str(k): v for k, v in deload.items()}}
+    return result
 
 
 def get_recent_performance(user_id, exercise_name, limit=3):
@@ -2007,9 +2232,10 @@ def setup():
     if request.method == "POST":
         try:
             age, birthdate = _parse_age_fields(request.form)
+            rules = _parse_prefill_rules(request.form)
         except ValueError as e:
             flash(str(e), "error")
-            return render_template("setup.html", profile=profile)
+            return render_template("setup.html", profile=profile, rules=prefill_rules(profile))
         if profile:
             profile.name = request.form["name"]
             profile.age = age
@@ -2017,6 +2243,9 @@ def setup():
             profile.sex = request.form["sex"]
             profile.fitness_level = request.form["fitness_level"]
             profile.goals = request.form["goals"]
+            profile.prefill_suggestions = "prefill_suggestions" in request.form
+            for name, value in rules.items():
+                setattr(profile, name, value)
             profile.updated_at = datetime.now(timezone.utc)
         else:
             profile = UserProfile(
@@ -2027,12 +2256,14 @@ def setup():
                 sex=request.form["sex"],
                 fitness_level=request.form["fitness_level"],
                 goals=request.form["goals"],
+                prefill_suggestions="prefill_suggestions" in request.form,
+                **rules,
             )
             db.session.add(profile)
         db.session.commit()
         flash("Profile saved!", "success")
         return redirect(url_for("generate_plan"))
-    return render_template("setup.html", profile=profile)
+    return render_template("setup.html", profile=profile, rules=prefill_rules(profile))
 
 
 def get_pending_plan(profile):
@@ -2716,6 +2947,10 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
         if recent:
             recent_perf[ex["name"]] = recent
 
+    prefill = get_prefill_suggestions(
+        profile, list(PlannedExercise.query.filter_by(planned_workout_id=planned_workout.id))
+        + added_exercises, active_plan, phase_name=selected_phase_name)
+
     last_perf_json = json.dumps({name: _perf_payload(data) for name, data in last_perf.items()})
     recent_perf_json = json.dumps({
         name: [_perf_payload(sess, notes=False) for sess in sessions]
@@ -2750,6 +2985,7 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
         last_perf=last_perf,
         recent_perf=recent_perf,
         last_perf_json=last_perf_json,
+        prefill=prefill,
         recent_perf_json=recent_perf_json,
         all_plan_workouts=all_plan_workouts,
         paused_session=None,
@@ -3406,6 +3642,8 @@ def api_workout_last_performance():
     return jsonify({
         "last": _perf_payload(perf) if perf else None,
         "recent": [_perf_payload(sess, notes=False) for sess in recent],
+        "prefill": get_prefill_suggestions(
+            profile, [{"name": name, "sets": 0}], get_active_plan(profile.id)).get(name),
     })
 
 

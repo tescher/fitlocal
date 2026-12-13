@@ -588,7 +588,12 @@ document.getElementById('confirmModal').addEventListener('click', function(e) {
 });
 
 function confirmLogWorkout() {
-    showModal('Log Workout?', 'Are you ready to save this workout session?', 'Save Workout', function() {
+    const unconfirmed = typeof unconfirmedPrefillSets === 'function' ? unconfirmedPrefillSets() : 0;
+    const message = 'Are you ready to save this workout session?' + (unconfirmed
+        ? ' ' + unconfirmed + (unconfirmed === 1 ? ' set still shows' : ' sets still show')
+          + ' only a suggestion and won\'t be saved. Tap a set\'s clock to keep it.'
+        : '');
+    showModal('Log Workout?', message, 'Save Workout', function() {
         const elapsed = Math.floor((Date.now() - sessionStart) / 1000);
         document.getElementById('sessionElapsedSeconds').value = elapsed;
         workoutSubmitted = true;
@@ -723,6 +728,7 @@ function clockRestSeconds(btn) {
 function startSetRest(btn) {
     const seconds = clockRestSeconds(btn);
     if (seconds > 0) startRest(seconds);
+    acceptPrefill(btn.closest('tr'));  // the suggested weight/reps become this set's values
     // Record when this set ended, on the workout timer (so pauses don't count).
     // A second tap on the same row replaces the first.
     const tap = btn.closest('td').querySelector('input[name="rest_at"]');
@@ -731,6 +737,80 @@ function startSetRest(btn) {
         tap.dispatchEvent(new Event('input', { bubbles: true }));  // autosave the draft
     }
 }
+
+// --- Suggested weight and reps (get_prefill_suggestions() in app.py) ---
+// Shown as colored placeholders, not values: a suggestion isn't logged, sent to
+// the trainer, or saved in the draft until the row's clock is tapped (or its
+// reps typed in), which copies it into the empty boxes in the normal font.
+// Recovery phases (the phase dropdown) use the lighter "recovery" suggestion.
+// Empty when the profile turns prefill off.
+const PREFILL = {{ prefill | tojson }};
+const PREFILL_FIELDS = ['weight', 'reps', 'weight_b', 'reps_b'];
+
+function prefillFor(row) {
+    const nameInput = row.querySelector('input[name="exercise_name"]');
+    const sets = nameInput && PREFILL[nameInput.value];
+    if (!sets) return null;
+    const phase = document.querySelector('select[name="phase_name"]');
+    const recovery = phase && REST_TIMER.recoveryPhases.indexOf(phase.value) !== -1;
+    const bySet = sets[recovery ? 'recovery' : 'normal'] || {};
+    const numbers = Object.keys(bySet).map(Number);
+    if (!numbers.length) return null;
+    const n = parseInt(row.querySelector('input[name="set_number"]').value, 10);
+    return bySet[String(n)] || bySet[String(Math.max.apply(null, numbers))];
+}
+
+function applyPrefill(row) {
+    if (!row.querySelector || !row.querySelector('input[name="set_number"]')) return;
+    const suggestion = prefillFor(row);
+    PREFILL_FIELDS.forEach(function(name) {
+        const el = row.querySelector('input[name="' + name + '"]');
+        if (!el) return;
+        if (el.dataset.basePlaceholder === undefined) el.dataset.basePlaceholder = el.placeholder;
+        const value = suggestion && suggestion[name] !== null && suggestion[name] !== undefined
+            ? String(suggestion[name]) : '';
+        el.placeholder = value || el.dataset.basePlaceholder;
+        el.classList.toggle('prefill', !!value);
+    });
+}
+
+function applyAllPrefill(root) {
+    (root || document.getElementById('workoutForm')).querySelectorAll('.exercise-block tbody tr').forEach(applyPrefill);
+}
+
+// Copy the row's suggestions into its empty boxes (hidden Superset B columns
+// excepted). Fires change events so the trainer notices the set.
+function acceptPrefill(row) {
+    if (!row) return;
+    PREFILL_FIELDS.forEach(function(name) {
+        const el = row.querySelector('input[name="' + name + '"]');
+        if (!el || el.value !== '' || !el.classList.contains('prefill')) return;
+        const cell = el.closest('td');
+        if (cell && cell.style.display === 'none') return;
+        el.value = el.placeholder;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+}
+
+// Sets that still show only suggestions (nothing typed, clock not tapped).
+function unconfirmedPrefillSets() {
+    return Array.from(document.querySelectorAll('#workoutForm .exercise-block tbody tr')).filter(function(row) {
+        const reps = row.querySelector('input[name="reps"]');
+        return reps && reps.value === '' && reps.classList.contains('prefill');
+    }).length;
+}
+
+// Typing the reps logs the set, so the suggested weight goes with it.
+document.getElementById('workoutForm').addEventListener('change', function(e) {
+    if ((e.target.name === 'reps' || e.target.name === 'reps_b') && e.target.value !== '') {
+        acceptPrefill(e.target.closest('tr'));
+    }
+});
+(function() {
+    const phase = document.querySelector('select[name="phase_name"]');
+    if (phase) phase.addEventListener('change', function() { applyAllPrefill(); });
+})();
 
 function stopRest() {
     if (restInterval) {
@@ -968,6 +1048,7 @@ function addSet(btn) {
     // Insert after all history rows that belong to the last set
     let anchor = lastRowOfSet(lastDataRow);
     anchor.after(newRow);
+    applyPrefill(newRow);
     anchor = newRow;
 
     // Append history rows for this set number if data exists
@@ -1117,11 +1198,15 @@ async function loadAddedExerciseHistory(block) {
             if (!data.last) return;
             lastPerfData[name] = data.last;
             recentPerfData[name] = data.recent;
+            if (data.prefill) PREFILL[name] = data.prefill;
         } catch (e) {
             return;  // no history rows; logging still works
         }
     }
-    if (block.isConnected) attachHistoryRows(block);
+    if (block.isConnected) {
+        attachHistoryRows(block);
+        block.querySelectorAll('tbody tr').forEach(applyPrefill);
+    }
 }
 
 document.getElementById('addExercisePanel').addEventListener('keydown', function(e) {
@@ -1135,6 +1220,7 @@ document.getElementById('addExercisePanel').addEventListener('keydown', function
 
 // Added exercises brought back by a resume get their "last time" rows too.
 document.querySelectorAll('#addedExercises .exercise-block').forEach(attachHistoryRows);
+applyAllPrefill();
 
 function playBeep() {
     try {

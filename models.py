@@ -52,6 +52,17 @@ class UserProfile(db.Model):
     # app.CHECKIN_LEVELS) and its personality (see ai.COACH_STYLES)
     trainer_chattiness = db.Column(db.String(20), default="normal")
     trainer_style = db.Column(db.String(20), default="encouraging")
+    # Prefill each set row on the workout page with a suggested weight and reps
+    # (app.get_prefill_suggestions); off in the profile form.
+    prefill_suggestions = db.Column(db.Boolean, default=True, nullable=False, server_default=db.true())
+    # Its progression rules (app.suggest_sets): add weight once every set reaches
+    # the top of the rep range at this RPE or less, by prefill_weight_step lbs
+    # (prefill_light_step under 25 lbs); a recovery phase whose description gives
+    # no % cuts the weight by prefill_deload_pct.
+    prefill_max_rpe = db.Column(db.Float, default=7.0)
+    prefill_weight_step = db.Column(db.Float, default=5.0)
+    prefill_light_step = db.Column(db.Float, default=2.5)
+    prefill_deload_pct = db.Column(db.Integer, default=40)
 
     @property
     def current_age(self):
