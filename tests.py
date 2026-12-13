@@ -4996,3 +4996,68 @@ class TestPrefillSetting:
     def test_prefill_color_token_has_a_dark_value(self):
         css = _read("static/style.css")
         assert css.count("--prefill-text:") == 3
+
+
+class TestPrefillRulesInProfile:
+    """Tim 2026-12-13: the add-weight RPE, the weight steps and the default
+    deload cut are adjustable on Edit Profile."""
+    FORM = {"name": "Tim", "age": "35", "sex": "Male", "fitness_level": "Intermediate",
+            "goals": "Build muscle", "prefill_suggestions": "on"}
+
+    def _suggest(self, last, **kw):
+        from app import suggest_sets
+        return suggest_sets(last, "8-10", 3, **kw)
+
+    def test_defaults(self, application, profile):
+        with application.app_context():
+            p = UserProfile.query.get(profile)
+            assert (p.prefill_max_rpe, p.prefill_weight_step, p.prefill_light_step, p.prefill_deload_pct) \
+                == (7, 5, 2.5, 40)
+
+    def test_max_rpe_is_used(self):
+        last = _last((135, 10, 8), (135, 10, 8), (135, 10, 8))
+        assert self._suggest(last)[1]["weight"] == 135
+        assert self._suggest(last, max_rpe=8)[1]["weight"] == 140
+
+    def test_weight_steps_are_used(self):
+        last = _last((135, 10, 7), (135, 10, 7), (135, 10, 7))
+        assert self._suggest(last, step=10)[1]["weight"] == 145
+        light = _last((15, 10, 7), (15, 10, 7), (15, 10, 7))
+        assert self._suggest(light, light_step=5)[1]["weight"] == 20
+
+    def test_default_deload_pct_is_used_when_the_phase_doesnt_say(self):
+        from app import recovery_cut
+        assert recovery_cut("Lighter week", default=0.3) == 0.3
+        assert recovery_cut("reduce by 40%", default=0.3) == 0.4
+
+    def test_profile_form_saves_them(self, client, application, profile):
+        page = client.get("/setup").data.decode()
+        for field in ("prefill_max_rpe", "prefill_weight_step", "prefill_light_step", "prefill_deload_pct"):
+            assert f'name="{field}"' in page
+        client.post("/setup", data=dict(self.FORM, prefill_max_rpe="8.5", prefill_weight_step="10",
+                                        prefill_light_step="5", prefill_deload_pct="30"))
+        with application.app_context():
+            p = UserProfile.query.get(profile)
+            assert (p.prefill_max_rpe, p.prefill_weight_step, p.prefill_light_step, p.prefill_deload_pct) \
+                == (8.5, 10, 5, 30)
+
+    def test_bad_values_are_refused(self, client, application, profile):
+        r = client.post("/setup", data=dict(self.FORM, prefill_weight_step="0"), follow_redirects=True)
+        assert b"Weight step" in r.data
+        with application.app_context():
+            assert UserProfile.query.get(profile).prefill_weight_step == 5
+
+    def test_workout_page_uses_the_profile(self, client, application, profile, active_plan):
+        with application.app_context():
+            pw = PlannedWorkout.query.filter_by(day_of_week="Workout A").first().id
+            UserProfile.query.get(profile).prefill_weight_step = 10
+            db.session.commit()
+        log_session(application, profile, pw, [("Bench Press", 3)], delta_days=2)
+        html = client.get("/workout/today?show=0").data.decode()
+        prefill = json.loads(re.search(r"const PREFILL = (.*);", html).group(1))
+        assert prefill["Bench Press"]["normal"]["1"]["weight"] == 145
+
+    def test_startup_migration_adds_the_columns(self):
+        src = _read("app.py")
+        for col in ("prefill_max_rpe", "prefill_weight_step", "prefill_light_step", "prefill_deload_pct"):
+            assert f"ADD COLUMN {col} " in src
