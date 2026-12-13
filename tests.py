@@ -4709,3 +4709,125 @@ class TestRPEEntry:
     def test_rpe_choices_have_descriptions(self):
         assert [v for v, _ in flask_app.RPE_DESCRIPTIONS] == flask_app.RPE_CHOICES
         assert dict(flask_app.RPE_DESCRIPTIONS)[9.5].startswith("no more reps")
+
+
+class TestCoachTiming:
+    """The coach misread rest and workout length (Tim, 2026-12-13): it treated
+    all the time between two rest-clock taps as rest, though that gap also holds
+    the next set, and it held the whole workout to the 45-minute target that
+    only covers the main section."""
+
+    def _snapshot(self, elapsed=3000):
+        # Warm-up ends at 600 s; main sets of 10 reps (30 s of work) tapped 150 s apart.
+        return {
+            "elapsed_seconds": elapsed,
+            "exercises": [
+                {"name": "Band Pull-Aparts", "section": "warmup", "sets": [
+                    {"weight": "", "reps": "15", "rest_at": "300"},
+                    {"weight": "", "reps": "15", "rest_at": "600"}]},
+                {"name": "Bench Press", "section": "main", "sets": [
+                    {"weight": "135", "reps": "10", "rest_at": "700"},
+                    {"weight": "135", "reps": "10", "rest_at": "850"},
+                    {"weight": "", "reps": "", "rest_at": ""}]},
+            ],
+        }
+
+    def test_rest_takes_out_the_next_sets_work(self):
+        import ai
+        text = ai.format_live_snapshot(self._snapshot())
+        # 850 - 700 = 150 s between taps, minus 10 reps x 3 s = 120 s of rest.
+        assert "set 1: 135 lbs x 10 reps, rested ~120 s after it" in text
+        assert "rested ~150 s" not in text
+        # The last tapped set has no next set yet.
+        assert "set 2: 135 lbs x 10 reps;" in text or text.rstrip().endswith("set 2: 135 lbs x 10 reps")
+
+    def test_status_splits_warmup_from_main(self):
+        import ai
+        text = ai.format_live_snapshot(self._snapshot(elapsed=3000))
+        header = text.splitlines()[0]
+        assert "50 min in" in header
+        assert "warm-up 10 min" in header
+        # Main started when the warm-up ended (600 s) and is still going at 3000 s.
+        assert "main workout 40 min so far" in header
+
+    def test_snapshot_without_sections_or_taps_is_unchanged(self):
+        import ai
+        text = ai.format_live_snapshot(_SNAPSHOT)
+        assert "rested" not in text
+        assert "main workout" not in text.splitlines()[0]
+
+    def test_workout_timing_finished_session(self):
+        import ai
+        sets = [
+            {"section": "warmup", "rest_at": 300, "reps": 15},
+            {"section": "main", "rest_at": 700, "reps": 10},
+            {"section": "main", "rest_at": 2400, "reps": 10},
+            {"section": "cooldown", "rest_at": 2700, "reps": 1},
+        ]
+        sections, rests = ai.workout_timing(sets)
+        assert sections == {"warmup": 300, "main": 2100, "cooldown": 300}
+        assert rests[1] == 2400 - 700 - 30
+
+    def test_superset_b_reps_count_as_work(self):
+        import ai
+        _, rests = ai.workout_timing([
+            {"section": "main", "rest_at": 100, "reps": 10},
+            {"section": "main", "rest_at": 250, "reps": 10, "reps_b": 10},
+        ])
+        assert rests[0] == 150 - 60
+
+    def test_system_prompt_says_target_is_main_only_and_how_rest_is_measured(
+            self, application, profile, upper_body):
+        import ai
+        with application.app_context():
+            ctx = flask_app.build_trainer_context(UserProfile.query.get(profile),
+                                                  PlannedWorkout.query.get(upper_body))
+            text = ai._trainer_system_prompt(UserProfile.query.get(profile), ctx)
+        assert "main workout only" in text
+        assert "warm-up and cool-down" in text
+        assert "between two rest-clock taps" in text
+
+    def test_page_sends_sections_and_clock_taps(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        body = html[html.index("function coachSnapshot"):]
+        body = body[:body.index("\n}\n")]
+        assert "rest_at" in body
+        assert "section" in body
+
+    def test_long_rest_counts_from_the_clock_and_allows_for_the_next_set(
+            self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        body = html[html.index("function checkCoachTimers"):]
+        body = body[:body.index("\n}\n")]
+        assert "lastTapAt" in body
+        assert "work_allowance" in body
+
+    def test_long_rest_takes_out_the_work_allowance(self, client, application, profile, upper_body):
+        mock_client = _mock_chat_client("Back to it.")
+        event = {"type": "long_rest", "exercise": "Bench Press", "prescribed_rest": 90}
+        with patch("ai.get_client", return_value=mock_client):
+            # 200 s since the set ended, but ~60 s of that may be the next set:
+            # 140 s of rest is under the normal threshold (max(180, 150)).
+            r = _checkin(client, upper_body, dict(event, seconds=200, work_allowance=60))
+        assert r.get_json()["skipped"] == "not_notable"
+        with patch("ai.get_client", return_value=mock_client):
+            r = _checkin(client, upper_body, dict(event, seconds=300, work_allowance=60))
+        assert r.get_json()["message"] == "Back to it."
+        with application.app_context():
+            context = TrainerChatMessage.query.one().context
+        assert "4 min 0 s of rest" in context
+
+    def test_history_tools_report_main_minutes_and_rest(self, application, profile, transition_workout):
+        import coach_tools
+        _rest_session(application, profile, transition_workout, [
+            ("Band Pull-Aparts", 1, 15, 300), ("Band Pull-Aparts", 2, 15, 600),
+            ("Leg Extension", 1, 10, 700), ("Leg Extension", 2, 10, 2400),
+            ("Wall Calf Stretch", 1, 1, 2700)], delta_days=1)
+        tools = coach_tools.HistoryTools(profile)
+        with application.app_context():
+            listed = json.loads(tools.run("list_past_workouts", {}))["workouts"][0]
+            details = json.loads(tools.run("get_workout_details", {"session_id": listed["session_id"]}))
+        assert listed["duration_minutes"] == 50
+        assert listed["main_minutes"] == 30
+        leg = next(e for e in details["exercises"] if e["name"] == "Leg Extension")
+        assert "rested ~1670 s after it" in leg["sets"][0]
