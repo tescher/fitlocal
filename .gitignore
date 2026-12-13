@@ -11,3 +11,6 @@ session_*.json
 # Stray SQLite file at repo root — the real DB lives in instance/ (Flask
 # resolves the relative sqlite:/// URI to the instance folder)
 /fitlocal.db
+
+# Python package files downloaded by mistake (PR #64)
+*.whl
