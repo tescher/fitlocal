@@ -403,8 +403,13 @@ def phase_rest_seconds(rest_seconds, phase_type):
 
 TRANSITION_REST_SECONDS = 15  # warm-up, cool-down and superset changeovers
 
-_REST_DURATION = (r"\brest\s+(?:for\s+|of\s+|about\s+)?"
-                  r"(?:(\d+):(\d{2})|(\d+)\s*(s|secs?|seconds?|mins?|minutes?)\b)")
+_REST_UNIT = r"(s|secs?|seconds?|mins?|minutes?)\b"
+_REST_AMOUNT = r"(?:\d+\s*(?:-|to|–)\s*)?(\d+)"  # a range like "30-45" uses its upper end
+# "Rest 45 s", "Rest: 45 s", "rest ~45s", "Rest 30-45 s", "Rest 1:30" ...
+_REST_DURATION = (r"\brest\s*:?\s*(?:for\s+|of\s+|about\s+|~\s*)?"
+                  r"(?:(\d+):(\d{2})|" + _REST_AMOUNT + r"\s*" + _REST_UNIT + r")")
+# ... and "45 s rest", "45-second rest", "45 sec of rest".
+_DURATION_REST = _REST_AMOUNT + r"\s*-?\s*" + _REST_UNIT + r"\s*(?:of\s+)?rest\b"
 _PAIR_REST = re.compile(r"^\s*after\s+(?:the\s+|each\s+)?(?:pair|both|completing|superset|round)", re.I)
 _SUPERSET_LABEL = re.compile(r"^\s*([A-Z])(\d)\b")
 
@@ -420,12 +425,16 @@ def rest_from_text(text):
         if re.search(r"failure|rest-pause", sentence, re.I):
             continue
         m = re.search(_REST_DURATION, sentence, re.I)
-        if not m:
-            continue
-        if m.group(1):
-            seconds = int(m.group(1)) * 60 + int(m.group(2))
+        if m:
+            if m.group(1):
+                seconds = int(m.group(1)) * 60 + int(m.group(2))
+            else:
+                seconds = int(m.group(3)) * (60 if m.group(4).lower().startswith("m") else 1)
         else:
-            seconds = int(m.group(3)) * (60 if m.group(4).lower().startswith("m") else 1)
+            m = re.search(_DURATION_REST, sentence, re.I)
+            if not m:
+                continue
+            seconds = int(m.group(1)) * (60 if m.group(2).lower().startswith("m") else 1)
         if seconds <= 0:
             continue
         return seconds, bool(_PAIR_REST.match(sentence[m.end():]))
@@ -443,9 +452,10 @@ def planned_rests(exercises):
       (A1/A2, B1/B2, ...; or an unlabelled "go straight into" with the next
       exercise), else None.
     - "round" / "final" (Tim, 2026-12-02: "Set A1 - 15s - B1 - 15s - A2 - 15s -
-      B2 - Plan rest"): within a superset every changeover is 15 s, also between
-      rounds ("round"); after the pair's last set the clock uses the plan rest
-      ("final": the last exercise's rest_seconds, else its partner's, else 90 s).
+      B2 - Plan rest"): within a superset every changeover between exercises is
+      15 s. After each pair the clock uses the plan rest (Tim, 2026-12-13: after
+      every pair, not only the last): "round" is the last exercise's
+      rest_seconds, else its partner's, else 15 s; "final" falls back to 90 s.
       A rest in either exercise's notes ("Rest 75 s after the pair") is used for
       both instead. An exercise toggled to Superset on the page is a superset of
       one: its rounds are its set rows.
@@ -483,7 +493,7 @@ def planned_rests(exercises):
         for e in members:
             rests[e.exercise_name].update(
                 group=key,
-                round=written or TRANSITION_REST_SECONDS,
+                round=written or plan_rest or TRANSITION_REST_SECONDS,
                 final=written or plan_rest or REST_FALLBACK_SECONDS)
     return rests
 
@@ -716,15 +726,28 @@ def _checkin_moment(profile, event, level):
                                        f"this week; they're on a {_checkin_week_streak(profile)}-week streak "
                                        f"of hitting their plan's days per week.")
     elif event_type == "long_rest":
+        # seconds counts from when the last set ended (its clock tap). The page
+        # can't tell when the next set started, so work_allowance is the next
+        # set's likely working time, which isn't rest (Tim, 2026-12-13).
         seconds = _number_or_none(event.get("seconds")) or 0
+        allowance = min(max(_number_or_none(event.get("work_allowance")) or 0, 0), 180)
+        rest = seconds - allowance
         prescribed = _number_or_none(event.get("prescribed_rest")) or DEFAULT_REST_SECONDS
         threshold = max(prescribed * level["long_rest_factor"], prescribed + 60)
-        if seconds < threshold:
+        if rest < threshold:
             return None
-        minutes, secs = divmod(int(seconds), 60)
-        candidates = {"long_rest": (f"It's been {minutes} min {secs} s since their last set of "
-                                    f"{exercise or 'the current exercise'}; prescribed rest is "
-                                    f"{int(prescribed)} s.")}
+        where = f"{exercise or 'the current exercise'}"
+        if allowance:
+            r_min, r_sec = divmod(int(rest), 60)
+            t_min, t_sec = divmod(int(seconds), 60)
+            text = (f"About {r_min} min {r_sec} s of rest since their last set of {where} ended "
+                    f"({t_min} min {t_sec} s since it ended, less about {int(allowance)} s for the "
+                    f"next set in case they've started it); prescribed rest is {int(prescribed)} s.")
+        else:
+            minutes, secs = divmod(int(seconds), 60)
+            text = (f"It's been {minutes} min {secs} s since their last set of {where}; "
+                    f"prescribed rest is {int(prescribed)} s.")
+        candidates = {"long_rest": text}
     elif event_type == "idle":
         seconds = _number_or_none(event.get("seconds")) or 0
         if seconds < level["idle_minutes"] * 60:

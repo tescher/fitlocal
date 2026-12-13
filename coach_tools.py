@@ -8,6 +8,7 @@ zone (the DB stores naive UTC), since only the browser knows where the user is.
 import json
 from datetime import date, datetime, timezone
 
+from ai import workout_timing
 from models import LoggedSet, PlannedWorkout, WorkoutSession
 
 from zoneinfo import ZoneInfo
@@ -25,7 +26,9 @@ TOOL_DEFINITIONS = [
         "name": "list_past_workouts",
         "description": (
             "List the athlete's past workout sessions, newest first, excluding the workout in progress. "
-            "Each one has its date, weekday, days ago, local start and end time, duration, workout name, "
+            "Each one has its date, weekday, days ago, local start and end time, duration (whole session), "
+            "main_minutes (the main section alone, without warm-up and cool-down, when the rest clock "
+            "was used; any session-length target applies to this), workout name, "
             "plan, phase, status (completed or paused), feeling (1-5), exercise names and notes. "
             "Use it for questions like when they last did a kind of workout, what time of day they train, "
             "or how often they've trained. Filters are optional and combine."
@@ -48,7 +51,8 @@ TOOL_DEFINITIONS = [
     {
         "name": "get_workout_details",
         "description": (
-            "Every logged set of one past workout session (weight x reps, superset partner, RPE, set notes), "
+            "Every logged set of one past workout session (weight x reps, superset partner, RPE, set notes, "
+            "and the estimated rest after it, with the next set's working time taken out), "
             "grouped by exercise, plus its times, feeling and session notes. "
             "Get session_id from list_past_workouts or get_exercise_history."
         ),
@@ -186,6 +190,18 @@ class HistoryTools:
                 (WorkoutSession.chat_key.is_(None)) | (WorkoutSession.chat_key != self.exclude_chat_key))
         return query
 
+    def _timing(self, ws):
+        """(sections, {set id: rest after}) from the session's rest-clock taps."""
+        if not hasattr(ws, "_coach_timing"):
+            pw = ws.planned_workout
+            types = {e.exercise_name: e.exercise_type for e in pw.planned_exercises} if pw else {}
+            sets = sorted(ws.logged_sets, key=lambda s: (s.id, s.set_number or 0))
+            sections, rests = workout_timing([{
+                "section": types.get(s.exercise_name) or "main", "rest_at": s.rest_started_s,
+                "reps": s.reps_completed, "reps_b": s.reps_b} for s in sets])
+            ws._coach_timing = (sections, {s.id: r for s, r in zip(sets, rests)})
+        return ws._coach_timing
+
     def _summary(self, ws):
         pw = ws.planned_workout
         duration = None
@@ -201,6 +217,8 @@ class HistoryTools:
             "start_time": self._local_clock(ws.start_time),
             "end_time": self._local_clock(ws.end_time),
             "duration_minutes": duration,
+            "main_minutes": (round(self._timing(ws)[0]["main"] / 60)
+                             if "main" in self._timing(ws)[0] else None),
             "workout_name": pw.workout_name if pw else None,
             "plan_name": pw.plan.name if pw and pw.plan else None,
             "phase": ws.phase_name,
@@ -249,8 +267,12 @@ class HistoryTools:
         if ws is None:
             raise ValueError(f"No past workout with session_id {session_id}.")
         exercises = {}
+        rests = self._timing(ws)[1]
         for s in sorted(ws.logged_sets, key=lambda s: (s.id, s.set_number or 0)):
-            exercises.setdefault(s.exercise_name, []).append(format_set(s))
+            text = format_set(s)
+            if rests.get(s.id) is not None:
+                text += f", rested ~{rests[s.id]} s after it"
+            exercises.setdefault(s.exercise_name, []).append(text)
         result = self._summary(ws)
         result["notes"] = (ws.session_notes or "").strip() or None
         result["exercises"] = [{"name": name, "sets": sets} for name, sets in exercises.items()]

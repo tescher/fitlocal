@@ -3653,7 +3653,17 @@ class TestRestTransitions:
         ("Rest 30 s between rounds.", (30, False)),
         ("rest 1 min between sides", (60, False)),
         ("Rest 1:30 after the pair", (90, True)),
+        # Other ways plans write a rest (Tim, 2026-12-13: a 45 s rest got 15 s).
+        ("45 s rest between rounds.", (45, False)),
+        ("45 seconds rest after the pair.", (45, True)),
+        ("Take a 45-second rest between sides.", (45, False)),
+        ("Rest: 45 s.", (45, False)),
+        ("Rest ~45s between sets.", (45, False)),
+        ("Rest 30-45 s between rounds.", (45, False)),
+        ("Rest 30 to 45 seconds.", (45, False)),
+        ("2 rounds, 45 sec rest.", (45, False)),
         ("Peak: hit failure, rest 15 sec, continue to failure.", None),
+        ("Hold 45 s, then rest.", None),
         ("This is a rest-pause set.", None),
         ("Alternate with A2 during the rest.", None),
         ("", None),
@@ -3697,13 +3707,15 @@ class TestRestTransitions:
         assert rests["Step-Down"]["group"] == rests["Leg Extension"]["group"] is not None
         assert rests["Squat"]["group"] is None
 
-    def test_pair_without_a_written_rest_is_15_s_between_rounds_then_plan_rest(self):
+    def test_pair_without_a_written_rest_uses_the_plan_rest_after_every_pair(self):
+        # Tim, 2026-12-13: the plan rest applies after every pair, not only the
+        # last (the D1/D2 Pallof Press pair's 45 s gave 15 s between rounds).
         rests = self._rests([
             _pe("Lateral Raise", "main", 0, "B1, go straight into B2."),
             _pe("Rear-Delt Raise", "main", 60, "B2, superset with B1. Adds pulling volume."),
         ])
         for name in ("Lateral Raise", "Rear-Delt Raise"):
-            assert rests[name]["round"] == 15
+            assert rests[name]["round"] == 60
             assert rests[name]["final"] == 60      # the last exercise's planned rest
 
     def test_pair_rest_in_the_notes_replaces_both(self):
@@ -3723,6 +3735,7 @@ class TestRestTransitions:
         ])
         assert rests["Calf Raise"]["final"] == 45
         assert rests["Pallof Press"]["final"] == 90
+        assert rests["Pallof Press"]["round"] == 15   # no rest anywhere: rounds stay 15 s
 
     # Openings of the superset notes in the active plan (Opalstack, 2026-12-02),
     # with each workout's other exercises left out. Every pair is in the plan's
@@ -3733,7 +3746,7 @@ class TestRestTransitions:
          "A1, alternate with A2 (calf raises) during the rest. Required every lower day.", 45,
          "Single-Leg Calf Raise",
          "A2. Do one set between each of the first three isometric rounds. Required every lower day.", 0,
-         15, 45),
+         45, 45),
         ("Slow Step-Down from Low Box", "C1, go straight into C2. Required every lower day.", 0,
          "Slow-Eccentric Leg Extension",
          "C2, superset with C1. Rest 75 s after the pair. Required every lower day.", 75, 75, 75),
@@ -3742,10 +3755,10 @@ class TestRestTransitions:
          "Chest-Supported Incline Dumbbell Row (Neutral Grip)",
          "A2, superset with A1. This row matches the press set for set.", 75, 75, 75),
         ("Dumbbell Lateral Raise", "B1, go straight into B2. These hit RPE 10 repeatedly last cycle.", 0,
-         "Prone Incline Rear-Delt Raise", "B2, superset with B1. Adds pulling volume.", 60, 15, 60),
+         "Prone Incline Rear-Delt Raise", "B2, superset with B1. Adds pulling volume.", 60, 60, 60),
         ("Seated Hammer Curl", "C1, go straight into C2. This is the only curl in the plan.", 0,
          "Overhead Dumbbell Triceps Extension (Seated, Two Hands)",
-         "C2, superset with C1. Last cycle you reached 35 lb at RPE 10.", 60, 15, 60),
+         "C2, superset with C1. Last cycle you reached 35 lb at RPE 10.", 60, 60, 60),
         ("Neutral-Grip Pull-Up", "A1, go straight into A2. Replaces chin-ups.", 0,
          "Half-Kneeling Landmine Press",
          "A2, superset with A1. Rest 90 s after the pair. This shoulder-friendly press angle suits your repair.", 90,
@@ -3759,7 +3772,7 @@ class TestRestTransitions:
          "C2, superset with C1. Rest 60 s after the pair. Uses the lat pulldown cable.", 60, 60, 60),
         ("Prone Incline Y-Raise", "D1, go straight into D2. Strengthens the lower traps.", 0,
          "Half-Kneeling Pallof Press", "D2, superset with D1. Anti-rotation core for carving turns.", 45,
-         15, 45),
+         45, 45),
     ]
 
     @pytest.mark.parametrize("first, first_notes, first_rest, second, second_notes, second_rest, "
@@ -4709,3 +4722,125 @@ class TestRPEEntry:
     def test_rpe_choices_have_descriptions(self):
         assert [v for v, _ in flask_app.RPE_DESCRIPTIONS] == flask_app.RPE_CHOICES
         assert dict(flask_app.RPE_DESCRIPTIONS)[9.5].startswith("no more reps")
+
+
+class TestCoachTiming:
+    """The coach misread rest and workout length (Tim, 2026-12-13): it treated
+    all the time between two rest-clock taps as rest, though that gap also holds
+    the next set, and it held the whole workout to the 45-minute target that
+    only covers the main section."""
+
+    def _snapshot(self, elapsed=3000):
+        # Warm-up ends at 600 s; main sets of 10 reps (30 s of work) tapped 150 s apart.
+        return {
+            "elapsed_seconds": elapsed,
+            "exercises": [
+                {"name": "Band Pull-Aparts", "section": "warmup", "sets": [
+                    {"weight": "", "reps": "15", "rest_at": "300"},
+                    {"weight": "", "reps": "15", "rest_at": "600"}]},
+                {"name": "Bench Press", "section": "main", "sets": [
+                    {"weight": "135", "reps": "10", "rest_at": "700"},
+                    {"weight": "135", "reps": "10", "rest_at": "850"},
+                    {"weight": "", "reps": "", "rest_at": ""}]},
+            ],
+        }
+
+    def test_rest_takes_out_the_next_sets_work(self):
+        import ai
+        text = ai.format_live_snapshot(self._snapshot())
+        # 850 - 700 = 150 s between taps, minus 10 reps x 3 s = 120 s of rest.
+        assert "set 1: 135 lbs x 10 reps, rested ~120 s after it" in text
+        assert "rested ~150 s" not in text
+        # The last tapped set has no next set yet.
+        assert "set 2: 135 lbs x 10 reps;" in text or text.rstrip().endswith("set 2: 135 lbs x 10 reps")
+
+    def test_status_splits_warmup_from_main(self):
+        import ai
+        text = ai.format_live_snapshot(self._snapshot(elapsed=3000))
+        header = text.splitlines()[0]
+        assert "50 min in" in header
+        assert "warm-up 10 min" in header
+        # Main started when the warm-up ended (600 s) and is still going at 3000 s.
+        assert "main workout 40 min so far" in header
+
+    def test_snapshot_without_sections_or_taps_is_unchanged(self):
+        import ai
+        text = ai.format_live_snapshot(_SNAPSHOT)
+        assert "rested" not in text
+        assert "main workout" not in text.splitlines()[0]
+
+    def test_workout_timing_finished_session(self):
+        import ai
+        sets = [
+            {"section": "warmup", "rest_at": 300, "reps": 15},
+            {"section": "main", "rest_at": 700, "reps": 10},
+            {"section": "main", "rest_at": 2400, "reps": 10},
+            {"section": "cooldown", "rest_at": 2700, "reps": 1},
+        ]
+        sections, rests = ai.workout_timing(sets)
+        assert sections == {"warmup": 300, "main": 2100, "cooldown": 300}
+        assert rests[1] == 2400 - 700 - 30
+
+    def test_superset_b_reps_count_as_work(self):
+        import ai
+        _, rests = ai.workout_timing([
+            {"section": "main", "rest_at": 100, "reps": 10},
+            {"section": "main", "rest_at": 250, "reps": 10, "reps_b": 10},
+        ])
+        assert rests[0] == 150 - 60
+
+    def test_system_prompt_says_target_is_main_only_and_how_rest_is_measured(
+            self, application, profile, upper_body):
+        import ai
+        with application.app_context():
+            ctx = flask_app.build_trainer_context(UserProfile.query.get(profile),
+                                                  PlannedWorkout.query.get(upper_body))
+            text = ai._trainer_system_prompt(UserProfile.query.get(profile), ctx)
+        assert "main workout only" in text
+        assert "warm-up and cool-down" in text
+        assert "between two rest-clock taps" in text
+
+    def test_page_sends_sections_and_clock_taps(self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        body = html[html.index("function coachSnapshot"):]
+        body = body[:body.index("\n}\n")]
+        assert "rest_at" in body
+        assert "section" in body
+
+    def test_long_rest_counts_from_the_clock_and_allows_for_the_next_set(
+            self, client, profile, active_plan):
+        html = client.get("/workout/today").data.decode()
+        body = html[html.index("function checkCoachTimers"):]
+        body = body[:body.index("\n}\n")]
+        assert "lastTapAt" in body
+        assert "work_allowance" in body
+
+    def test_long_rest_takes_out_the_work_allowance(self, client, application, profile, upper_body):
+        mock_client = _mock_chat_client("Back to it.")
+        event = {"type": "long_rest", "exercise": "Bench Press", "prescribed_rest": 90}
+        with patch("ai.get_client", return_value=mock_client):
+            # 200 s since the set ended, but ~60 s of that may be the next set:
+            # 140 s of rest is under the normal threshold (max(180, 150)).
+            r = _checkin(client, upper_body, dict(event, seconds=200, work_allowance=60))
+        assert r.get_json()["skipped"] == "not_notable"
+        with patch("ai.get_client", return_value=mock_client):
+            r = _checkin(client, upper_body, dict(event, seconds=300, work_allowance=60))
+        assert r.get_json()["message"] == "Back to it."
+        with application.app_context():
+            context = TrainerChatMessage.query.one().context
+        assert "4 min 0 s of rest" in context
+
+    def test_history_tools_report_main_minutes_and_rest(self, application, profile, transition_workout):
+        import coach_tools
+        _rest_session(application, profile, transition_workout, [
+            ("Band Pull-Aparts", 1, 15, 300), ("Band Pull-Aparts", 2, 15, 600),
+            ("Leg Extension", 1, 10, 700), ("Leg Extension", 2, 10, 2400),
+            ("Wall Calf Stretch", 1, 1, 2700)], delta_days=1)
+        tools = coach_tools.HistoryTools(profile)
+        with application.app_context():
+            listed = json.loads(tools.run("list_past_workouts", {}))["workouts"][0]
+            details = json.loads(tools.run("get_workout_details", {"session_id": listed["session_id"]}))
+        assert listed["duration_minutes"] == 50
+        assert listed["main_minutes"] == 30
+        leg = next(e for e in details["exercises"] if e["name"] == "Leg Extension")
+        assert "rested ~1670 s after it" in leg["sets"][0]
