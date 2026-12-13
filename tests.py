@@ -4940,9 +4940,10 @@ class TestPrefillOnWorkoutPage:
         assert prefill["Bench Press"]["normal"]["1"] == {"weight": 140, "reps": 8, "weight_b": None, "reps_b": None}
         assert 'value="140"' not in html  # a placeholder, never a value until confirmed
 
-    def test_no_history_no_prefill(self, client, profile, active_plan):
-        html = client.get("/workout/today").data.decode()
-        assert "const PREFILL = {};" in html
+    def test_no_history_prefills_the_plans_reps_only(self, client, profile, active_plan):
+        html = client.get("/workout/today?show=0").data.decode()
+        prefill = json.loads(re.search(r"const PREFILL = (.*);", html).group(1))
+        assert prefill["Bench Press"]["normal"]["1"] == {"weight": None, "reps": 8, "weight_b": None, "reps_b": None}
 
     def test_setting_off_hides_prefill(self, client, application, profile, active_plan):
         log_session(application, profile, self._upper(application), [("Bench Press", 3)], delta_days=2)
@@ -5062,3 +5063,43 @@ class TestPrefillRulesInProfile:
         assert 'ALTER TABLE user_profile ADD COLUMN {col} {ddl}' in src
         for col in ("prefill_max_rpe", "prefill_weight_step", "prefill_light_step", "prefill_deload_pct"):
             assert f'("{col}", "' in src
+
+
+class TestPrefillWithoutHistory:
+    """Tim 2026-12-13: with no history, suggest the plan's reps (no weight)."""
+
+    def _sug(self, application, profile, plan_id, day="Workout A"):
+        from app import get_prefill_suggestions
+        with application.app_context():
+            pw = PlannedWorkout.query.filter_by(day_of_week=day).first()
+            exercises = PlannedExercise.query.filter_by(planned_workout_id=pw.id).all()
+            return get_prefill_suggestions(UserProfile.query.get(profile), exercises,
+                                           WorkoutPlan.query.get(plan_id))
+
+    def test_bottom_of_the_range_and_no_weight(self, application, profile, active_plan):
+        sug = self._sug(application, profile, active_plan)
+        assert sug["Bench Press"]["normal"] == {
+            str(n): {"weight": None, "reps": 8, "weight_b": None, "reps_b": None} for n in (1, 2, 3)}
+        assert sug["Bench Press"]["recovery"] == sug["Bench Press"]["normal"]
+
+    def test_fixed_reps(self, application, profile, active_plan):
+        assert self._sug(application, profile, active_plan, "Workout C")["Burpees"]["normal"]["1"]["reps"] == 10
+
+    def test_no_numbers_no_suggestion(self, application, profile, active_plan):
+        with application.app_context():
+            ex = PlannedExercise.query.filter_by(exercise_name="Pull-Ups").first()
+            ex.reps_prescribed = "AMRAP"
+            db.session.commit()
+        assert "Pull-Ups" not in self._sug(application, profile, active_plan)
+
+    def test_history_still_wins(self, application, profile, active_plan):
+        with application.app_context():
+            pw = PlannedWorkout.query.filter_by(day_of_week="Workout A").first().id
+        log_session(application, profile, pw, [("Bench Press", 3)], delta_days=2)
+        assert self._sug(application, profile, active_plan)["Bench Press"]["normal"]["1"]["weight"] == 140
+
+    def test_setting_off(self, application, profile, active_plan):
+        with application.app_context():
+            UserProfile.query.get(profile).prefill_suggestions = False
+            db.session.commit()
+        assert self._sug(application, profile, active_plan) == {}
