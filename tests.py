@@ -3707,13 +3707,15 @@ class TestRestTransitions:
         assert rests["Step-Down"]["group"] == rests["Leg Extension"]["group"] is not None
         assert rests["Squat"]["group"] is None
 
-    def test_pair_without_a_written_rest_is_15_s_between_rounds_then_plan_rest(self):
+    def test_pair_without_a_written_rest_uses_the_plan_rest_after_every_pair(self):
+        # Tim, 2026-12-13: the plan rest applies after every pair, not only the
+        # last (the D1/D2 Pallof Press pair's 45 s gave 15 s between rounds).
         rests = self._rests([
             _pe("Lateral Raise", "main", 0, "B1, go straight into B2."),
             _pe("Rear-Delt Raise", "main", 60, "B2, superset with B1. Adds pulling volume."),
         ])
         for name in ("Lateral Raise", "Rear-Delt Raise"):
-            assert rests[name]["round"] == 15
+            assert rests[name]["round"] == 60
             assert rests[name]["final"] == 60      # the last exercise's planned rest
 
     def test_pair_rest_in_the_notes_replaces_both(self):
@@ -3733,6 +3735,7 @@ class TestRestTransitions:
         ])
         assert rests["Calf Raise"]["final"] == 45
         assert rests["Pallof Press"]["final"] == 90
+        assert rests["Pallof Press"]["round"] == 15   # no rest anywhere: rounds stay 15 s
 
     # Openings of the superset notes in the active plan (Opalstack, 2026-12-02),
     # with each workout's other exercises left out. Every pair is in the plan's
@@ -3743,7 +3746,7 @@ class TestRestTransitions:
          "A1, alternate with A2 (calf raises) during the rest. Required every lower day.", 45,
          "Single-Leg Calf Raise",
          "A2. Do one set between each of the first three isometric rounds. Required every lower day.", 0,
-         15, 45),
+         45, 45),
         ("Slow Step-Down from Low Box", "C1, go straight into C2. Required every lower day.", 0,
          "Slow-Eccentric Leg Extension",
          "C2, superset with C1. Rest 75 s after the pair. Required every lower day.", 75, 75, 75),
@@ -3752,10 +3755,10 @@ class TestRestTransitions:
          "Chest-Supported Incline Dumbbell Row (Neutral Grip)",
          "A2, superset with A1. This row matches the press set for set.", 75, 75, 75),
         ("Dumbbell Lateral Raise", "B1, go straight into B2. These hit RPE 10 repeatedly last cycle.", 0,
-         "Prone Incline Rear-Delt Raise", "B2, superset with B1. Adds pulling volume.", 60, 15, 60),
+         "Prone Incline Rear-Delt Raise", "B2, superset with B1. Adds pulling volume.", 60, 60, 60),
         ("Seated Hammer Curl", "C1, go straight into C2. This is the only curl in the plan.", 0,
          "Overhead Dumbbell Triceps Extension (Seated, Two Hands)",
-         "C2, superset with C1. Last cycle you reached 35 lb at RPE 10.", 60, 15, 60),
+         "C2, superset with C1. Last cycle you reached 35 lb at RPE 10.", 60, 60, 60),
         ("Neutral-Grip Pull-Up", "A1, go straight into A2. Replaces chin-ups.", 0,
          "Half-Kneeling Landmine Press",
          "A2, superset with A1. Rest 90 s after the pair. This shoulder-friendly press angle suits your repair.", 90,
@@ -3769,7 +3772,7 @@ class TestRestTransitions:
          "C2, superset with C1. Rest 60 s after the pair. Uses the lat pulldown cable.", 60, 60, 60),
         ("Prone Incline Y-Raise", "D1, go straight into D2. Strengthens the lower traps.", 0,
          "Half-Kneeling Pallof Press", "D2, superset with D1. Anti-rotation core for carving turns.", 45,
-         15, 45),
+         45, 45),
     ]
 
     @pytest.mark.parametrize("first, first_notes, first_rest, second, second_notes, second_rest, "
