@@ -6,6 +6,9 @@
    Tapping it also records the workout-timer second in rest_at (the set just
    ended), which get_rest_stats() in app.py turns into average rest. #}
 {% macro rest_clock(rests, rv=none) %}{% set tap = rv.get('rest_at') if rv else none %}<td class="rest-col"><input type="hidden" name="rest_at" value="{{ tap if tap is not none else '' }}"><button type="button" class="btn-set-rest" onclick="startSetRest(this)" data-rest-timer="{{ phase_rest_seconds(rests.rest, None) }}" data-rest-timer-recovery="{{ phase_rest_seconds(rests.rest, 'recovery') }}" data-rest-round="{{ phase_rest_seconds(rests.round, None) }}" data-rest-round-recovery="{{ phase_rest_seconds(rests.round, 'recovery') }}" data-rest-final="{{ phase_rest_seconds(rests.final, None) }}" data-rest-final-recovery="{{ phase_rest_seconds(rests.final, 'recovery') }}" aria-label="Start rest timer" title="Start rest timer"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9v4l2.5 2.5M9.5 2.5h5M12 2.5V5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></td>{% endmacro %}
+{# Form-demo button beside the exercise name (demos.py, _exercise_demo.html):
+   "Demo" when one is set, "+ Demo" to pick one, hidden after "None". #}
+{% macro demo_button(name) %}{% set d = exercise_demos.get(name, {}) if name else {} %}{% set state = d.get('state', 'unset') %}<button type="button" class="btn-demo" data-exercise-name="{{ name }}" data-demo-state="{{ state }}" onclick="openExerciseDemo(this.dataset.exerciseName)" aria-label="{{ 'Show form demo for ' if state == 'set' else 'Add a form demo for ' }}{{ name }}">{{ 'Demo' if state == 'set' else '+ Demo' }}</button>{% endmacro %}
 {# An exercise added during the workout (not in the plan). Rendered empty into
    #addedExerciseTemplate for the "+ Add Exercise" button, and with its saved
    sets when a paused workout is resumed. Same set-row fields as planned blocks. #}
@@ -13,7 +16,7 @@
 <div class="exercise-block added-exercise-block" data-added="true" data-superset-active="{{ 'true' if is_superset else 'false' }}" data-exercise-name="{{ name }}" data-rest-seconds="">
     <div style="display:flex; justify-content:space-between; align-items:center;">
         <h3 style="margin:0;"><span class="added-exercise-title">{{ name }}</span>
-            <button type="button" class="btn-info-icon" aria-label="View history for {{ name }}" data-exercise-name="{{ name }}" onclick="openExerciseHistory(this.dataset.exerciseName)">&#9432;</button>
+            <button type="button" class="btn-info-icon" aria-label="View history for {{ name }}" data-exercise-name="{{ name }}" onclick="openExerciseHistory(this.dataset.exerciseName)">&#9432;</button>{{ demo_button(name) }}
         </h3>
         <button type="button" class="btn-superset {{ 'superset-active' if is_superset else '' }}" onclick="toggleSuperset(this)">Superset</button>
     </div>
@@ -144,7 +147,7 @@
     <div class="exercise-block warmup-block {{ 'superset-default' if exercise.is_superset_default else '' }}" data-superset-active="{{ 'true' if is_superset else 'false' }}" data-exercise-name="{{ exercise.exercise_name }}"{% if rest_suggestions[exercise.exercise_name].group %} data-superset-group="{{ rest_suggestions[exercise.exercise_name].group }}"{% endif %} data-rest-seconds="{{ exercise.rest_seconds or '' }}">
         <div style="display:flex; justify-content:space-between; align-items:center;">
             <h3 style="margin:0;">{{ exercise.exercise_name }}
-                <button type="button" class="btn-info-icon" aria-label="View history for {{ exercise.exercise_name }}" data-exercise-name="{{ exercise.exercise_name }}" onclick="openExerciseHistory(this.dataset.exerciseName)">&#9432;</button>
+                <button type="button" class="btn-info-icon" aria-label="View history for {{ exercise.exercise_name }}" data-exercise-name="{{ exercise.exercise_name }}" onclick="openExerciseHistory(this.dataset.exerciseName)">&#9432;</button>{{ demo_button(exercise.exercise_name) }}
             </h3>
             <button type="button" class="btn-superset {{ 'superset-active' if is_superset else '' }}" onclick="toggleSuperset(this)">Superset</button>
         </div>
@@ -253,7 +256,7 @@
     <div class="exercise-block {{ 'superset-default' if exercise.is_superset_default else '' }}" data-superset-active="{{ 'true' if is_superset else 'false' }}" data-exercise-name="{{ exercise.exercise_name }}"{% if rest_suggestions[exercise.exercise_name].group %} data-superset-group="{{ rest_suggestions[exercise.exercise_name].group }}"{% endif %} data-rest-seconds="{{ exercise.rest_seconds or '' }}">
         <div style="display:flex; justify-content:space-between; align-items:center;">
             <h3 style="margin:0;">{{ exercise.exercise_name }}
-                <button type="button" class="btn-info-icon" aria-label="View history for {{ exercise.exercise_name }}" data-exercise-name="{{ exercise.exercise_name }}" onclick="openExerciseHistory(this.dataset.exerciseName)">&#9432;</button>
+                <button type="button" class="btn-info-icon" aria-label="View history for {{ exercise.exercise_name }}" data-exercise-name="{{ exercise.exercise_name }}" onclick="openExerciseHistory(this.dataset.exerciseName)">&#9432;</button>{{ demo_button(exercise.exercise_name) }}
             </h3>
             <button type="button" class="btn-superset {{ 'superset-active' if is_superset else '' }}" onclick="toggleSuperset(this)">Superset</button>
         </div>
@@ -384,7 +387,7 @@
     <div class="exercise-block cooldown-block {{ 'superset-default' if exercise.is_superset_default else '' }}" data-superset-active="{{ 'true' if is_superset else 'false' }}" data-exercise-name="{{ exercise.exercise_name }}"{% if rest_suggestions[exercise.exercise_name].group %} data-superset-group="{{ rest_suggestions[exercise.exercise_name].group }}"{% endif %} data-rest-seconds="{{ exercise.rest_seconds or '' }}">
         <div style="display:flex; justify-content:space-between; align-items:center;">
             <h3 style="margin:0;">{{ exercise.exercise_name }}
-                <button type="button" class="btn-info-icon" aria-label="View history for {{ exercise.exercise_name }}" data-exercise-name="{{ exercise.exercise_name }}" onclick="openExerciseHistory(this.dataset.exerciseName)">&#9432;</button>
+                <button type="button" class="btn-info-icon" aria-label="View history for {{ exercise.exercise_name }}" data-exercise-name="{{ exercise.exercise_name }}" onclick="openExerciseHistory(this.dataset.exerciseName)">&#9432;</button>{{ demo_button(exercise.exercise_name) }}
             </h3>
             <button type="button" class="btn-superset {{ 'superset-active' if is_superset else '' }}" onclick="toggleSuperset(this)">Superset</button>
         </div>
@@ -541,6 +544,7 @@
 </div>
 
 {% include "_exercise_history_modal.html" %}
+{% include "_exercise_demo.html" %}
 {% include "_trainer_chat.html" %}
 
 <script>
@@ -1166,12 +1170,14 @@ function addExerciseBlock(name, sets) {
     const info = block.querySelector('.btn-info-icon');
     info.dataset.exerciseName = name;
     info.setAttribute('aria-label', 'View history for ' + name);
+    block.querySelector('.btn-demo').dataset.exerciseName = name;
     block.querySelector('.superset-checkbox').value = name;
     block.querySelectorAll('input[name="exercise_name"]').forEach(function(inp) { inp.value = name; });
     document.getElementById('addedExercises').appendChild(block);
     const addButton = block.querySelector('.btn-set-add');
     for (let i = 1; i < sets; i++) addSet(addButton);
     loadAddedExerciseHistory(block);
+    refreshExerciseDemoButtons([name]);
     return block;
 }
 

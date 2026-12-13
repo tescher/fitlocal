@@ -42,6 +42,8 @@ Create the following SQLAlchemy models:
 
 **AIUsage** — id, user_id, created_at, feature ("plan"/"review"/"chat"/"checkin"), model, input/output/cache_read/cache_write tokens, cost_usd (estimated from `ai.PRICES`), chat_key (nullable). One row per Claude call.
 
+**ExerciseDemo** — id, user_id, exercise_name (unique per user), family (`exercise_family()`), source ("wger"/"url"/"none"), wger_id, url, title (wger's name, shown on Settings), updated_at. The user's form-demo choice for an exercise; see "Exercise Demos". Deleting an account deletes its demos.
+
 **AIJob** — id, user_id, feature ("plan"), status ("running"/"done"/"error"), error, seen (its result has been flashed), created_at, finished_at. Tracks a slow Claude call running in a background thread (see `GET /generate-plan`). Deleting an account deletes its jobs.
 
 ---
@@ -117,6 +119,14 @@ When adding a field to the workout form, add it to the draft (`WORKOUT_DRAFT.fie
 
 **`GET /settings`** — Links to edit profile, generate a new plan, and view app info. Also shows this month's estimated AI spend per feature and the trainer chat budget per workout (`POST /settings/ai-budget`, $0.05–$50).
 
+### Exercise Demos
+
+Each exercise heading on `/workout/today` (planned and added) has a **Demo** button after the ⓘ (`demo_button` macro): "Demo" when one is set, a dashed "+ Demo" to pick one, hidden after "None". It opens `templates/_exercise_demo.html`, whose logic is `static/exercise_demo.js`:
+- **The browser loads wger.de, never the server** (Tim, 2026-12-13: wger.de is blocked from Claude's cloud and may be from Opalstack). The CSP allows `connect-src https://wger.de` and `https:` images/media. The viewer reads `GET https://wger.de/api/v2/exerciseinfo/<id>/` and shows videos first, then pictures, with thumbnails to switch and a credit line (author or "wger.de contributors", the CC license, a link to the wger page); the media is CC-BY-SA, so keep the credit.
+- **Picker:** a search box pre-filled with the exercise name (parentheticals dropped) over a catalog of the wger exercises that have a picture or video, built from three bulk API calls and cached in `localStorage` (`fitlocal.wgerCatalog.v1`, a week). `normalizeName()` evens out wording (pull-down/pulldown, DB/dumbbell, plurals), and variation words (light, seated, dumbbell…) count less. Tap a result to preview it, then "Use this". Also "Use a YouTube video or my own link" and "No demo for this exercise". A link is a YouTube video (Tim, 2026-12-13: watch, youtu.be, Shorts, embed and live links; `t=`/`start=` start times kept; `demos.youtube_video()`; any other YouTube page is refused), which plays in the privacy-enhanced `youtube-nocookie.com` player (the CSP's only `frame-src`), or a direct image or video file URL (http/https only).
+- **Server** (`demos.py`): `GET/POST /api/exercise/demo` (POST `source` wger/url/none/reset). A name's demo is the user's choice for that exact name, else their latest choice for its `exercise_family()`, else `WGER_SEED` (good matches hand-checked against wger) by name, then by family. The page gets `exercise_demos` (`demos.demo_map()`) as `window.EXERCISE_DEMOS`. Settings lists saved choices with Reset (`POST /settings/exercise-demos/<id>/reset`).
+- The older CSV-imported `ExerciseLibrary.video_url` "Watch form video" link under Form Cues still works.
+
 ### Exercise History Popup Chart
 
 Powered by `GET /api/exercise/history?name=<exercise>` → `get_exercise_history()` in `app.py`, which returns every completed session containing that exercise (oldest first) with computed total volume and average RPE. The modal markup and all chart/rendering JS (SVG line chart, hover tooltip, "View as table" toggle) live in a single shared partial, `templates/_exercise_history_modal.html`, included via `{% include %}` by both `workout_today.html` and `session_detail.html` — do not duplicate this JS per page; add the info-icon button and the include to any new page that needs it.
@@ -187,6 +197,8 @@ fitlocal/
 ├── models.py            # SQLAlchemy models
 ├── ai.py                # Anthropic API calls
 ├── coach_tools.py       # read-only workout history tools for the trainer chat
+├── demos.py             # exercise form demos: wger seed matches, saved choices
+├── exercise_names.py    # exercise_family(): matches renamed variants of an exercise
 ├── export.py            # XLSX export logic
 ├── requirements.txt
 ├── .env.example         # Shows ANTHROPIC_API_KEY=your_key_here
@@ -204,12 +216,14 @@ fitlocal/
 │   ├── _loading_overlay.html         # shared AI progress overlay, included by generate_plan.html + review.html
 │   ├── _trainer_chat.html            # in-workout trainer chat panel + usage meter, included by workout_today.html
 │   ├── _workout_autosave.html        # browser autosave/restore of the unsaved workout, included by workout_today.html
+│   ├── _exercise_demo.html           # exercise form demo viewer/picker, included by workout_today.html
 │   ├── review.html
 │   ├── plan.html
 │   ├── export.html
 │   └── settings.html
 └── static/
-    └── style.css
+    ├── style.css
+    └── exercise_demo.js # demo viewer/picker: wger API, search, own links
 ```
 
 ---

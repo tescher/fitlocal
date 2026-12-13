@@ -5177,3 +5177,222 @@ class TestPrefillPhaseRepsAndEmptyHistory:
             db.session.commit()
         sug = self._sug(application, profile, active_plan, pw, "Foundation")["Bench Press"]["normal"]["1"]
         assert (sug["weight"], sug["reps"]) == (None, 12)
+
+
+# ---------------------------------------------------------------------------
+# Exercise demos (wger.de pictures/videos, or the user's own link)
+# ---------------------------------------------------------------------------
+
+class TestExerciseDemos:
+    def _get(self, client, name):
+        resp = client.get("/api/exercise/demo", query_string={"name": name})
+        assert resp.status_code == 200
+        return resp.get_json()
+
+    def _save(self, client, **data):
+        return client.post("/api/exercise/demo", json=data)
+
+    def test_seeded_wger_match_by_exact_name(self):
+        import demos
+        assert demos.seed_wger_id("Flat Dumbbell Press") == 75
+        assert demos.seed_wger_id("Incline Dumbbell Press") == 537
+
+    def test_seed_falls_back_to_the_exercise_family(self):
+        import demos
+        # Parentheticals and plurals don't matter (exercise_family()).
+        assert demos.seed_wger_id("Incline Dumbbell Press (Heavy)") == 537
+        assert demos.seed_wger_id("Leg Extension") == 369
+
+    def test_unknown_exercise_has_no_demo(self, client, profile):
+        assert self._get(client, "Burpees")["state"] == "unset"
+
+    def test_seeded_exercise_reports_its_wger_id(self, client, profile):
+        demo = self._get(client, "Flat Dumbbell Press")
+        assert demo["state"] == "set"
+        assert demo["source"] == "wger"
+        assert demo["wger_id"] == 75
+        assert demo["seeded"] is True
+
+    def test_choosing_a_wger_demo_saves_it(self, client, application, profile):
+        resp = self._save(client, name="Burpees", source="wger", wger_id=1100, title="Wall balls")
+        assert resp.status_code == 200
+        demo = self._get(client, "Burpees")
+        assert demo["state"] == "set" and demo["wger_id"] == 1100 and demo["seeded"] is False
+        with application.app_context():
+            row = flask_app.ExerciseDemo.query.one()
+            assert row.user_id == profile and row.exercise_name == "Burpees"
+
+    def test_choice_overrides_the_seed(self, client, profile):
+        self._save(client, name="Flat Dumbbell Press", source="wger", wger_id=73)
+        assert self._get(client, "Flat Dumbbell Press")["wger_id"] == 73
+
+    def test_saving_again_replaces_the_choice(self, client, application, profile):
+        self._save(client, name="Burpees", source="wger", wger_id=1100)
+        self._save(client, name="Burpees", source="wger", wger_id=320)
+        assert self._get(client, "Burpees")["wger_id"] == 320
+        with application.app_context():
+            assert flask_app.ExerciseDemo.query.count() == 1
+
+    def test_variation_of_a_saved_exercise_shares_its_demo(self, client, profile):
+        self._save(client, name="Burpees", source="wger", wger_id=1100)
+        assert self._get(client, "Burpee (Slow)")["wger_id"] == 1100
+
+    def test_exact_name_wins_over_a_variation(self, client, profile):
+        self._save(client, name="Burpees", source="wger", wger_id=1100)
+        self._save(client, name="Burpees (Slow)", source="wger", wger_id=320)
+        assert self._get(client, "Burpees")["wger_id"] == 1100
+        assert self._get(client, "Burpees (Slow)")["wger_id"] == 320
+
+    def test_none_hides_the_prompt(self, client, profile):
+        self._save(client, name="Cat-Cow", source="none")
+        assert self._get(client, "Cat-Cow")["state"] == "none"
+
+    def test_none_also_overrides_a_seed(self, client, profile):
+        self._save(client, name="Flat Dumbbell Press", source="none")
+        assert self._get(client, "Flat Dumbbell Press")["state"] == "none"
+
+    def test_own_image_link(self, client, profile):
+        resp = self._save(client, name="Dead Bug", source="url", url="https://example.com/deadbug.jpg")
+        assert resp.status_code == 200
+        demo = self._get(client, "Dead Bug")
+        assert demo["state"] == "set" and demo["source"] == "url"
+        assert demo["url"] == "https://example.com/deadbug.jpg"
+        assert demo["media"] == "image"
+
+    def test_own_video_link(self, client, profile):
+        self._save(client, name="Dead Bug", source="url", url="https://example.com/clips/deadbug.MP4?x=1")
+        assert self._get(client, "Dead Bug")["media"] == "video"
+
+    @pytest.mark.parametrize("url", ["javascript:alert(1)", "ftp://example.com/a.jpg", "", "not a url",
+                                     "https://" + "a" * 1100 + ".com/x.jpg"])
+    def test_bad_links_are_refused(self, client, profile, url):
+        assert self._save(client, name="Dead Bug", source="url", url=url).status_code == 400
+        assert self._get(client, "Dead Bug")["state"] == "unset"
+
+    @pytest.mark.parametrize("wger_id", [None, 0, -3, "abc", 1.5])
+    def test_bad_wger_ids_are_refused(self, client, profile, wger_id):
+        assert self._save(client, name="Burpees", source="wger", wger_id=wger_id).status_code == 400
+
+    def test_unknown_source_and_missing_name_are_refused(self, client, profile):
+        assert self._save(client, name="Burpees", source="youtube").status_code == 400
+        assert self._save(client, name="  ", source="none").status_code == 400
+
+    def test_reset_goes_back_to_the_seed(self, client, profile):
+        self._save(client, name="Flat Dumbbell Press", source="none")
+        assert self._save(client, name="Flat Dumbbell Press", source="reset").status_code == 200
+        demo = self._get(client, "Flat Dumbbell Press")
+        assert demo["state"] == "set" and demo["wger_id"] == 75
+
+    def test_other_users_choices_are_not_used(self, client, application, profile):
+        with application.app_context():
+            other = UserProfile(name="Other", age=40, sex="Male", fitness_level="Beginner", goals="x")
+            db.session.add(other)
+            db.session.flush()
+            db.session.add(flask_app.ExerciseDemo(user_id=other.id, exercise_name="Burpees",
+                                                  family=flask_app.exercise_family("Burpees"),
+                                                  source="wger", wger_id=1100))
+            db.session.commit()
+        assert self._get(client, "Burpees")["state"] == "unset"
+
+    def test_workout_page_has_a_demo_button_per_exercise(self, client, profile, active_plan):
+        self._save(client, name="Pull-Ups", source="none")
+        html = client.get("/workout/today?show=0").get_data(as_text=True)
+        assert re.search(r'class="btn-demo"[^>]*data-exercise-name="Bench Press"[^>]*data-demo-state="set"', html)
+        assert re.search(r'class="btn-demo"[^>]*data-exercise-name="Pull-Ups"[^>]*data-demo-state="none"', html)
+        assert 'id="exerciseDemoModal"' in html
+        assert "exercise_demo.js" in html
+
+    def test_workout_page_sends_the_demo_map(self, client, profile, active_plan):
+        html = client.get("/workout/today?show=0").get_data(as_text=True)
+        m = re.search(r"window\.EXERCISE_DEMOS = (\{.*?\});", html)
+        assert m
+        demos_map = json.loads(m.group(1))
+        assert demos_map["Bench Press"]["wger_id"] == 73
+
+    def test_added_exercise_template_has_a_demo_button(self, client, profile, active_plan):
+        html = client.get("/workout/today?show=0").get_data(as_text=True)
+        tmpl = html[html.index('id="addedExerciseTemplate"'):]
+        assert 'class="btn-demo"' in tmpl[:4000]
+
+    def test_csp_lets_the_browser_load_wger_and_linked_media(self, client, profile):
+        csp = client.get("/settings").headers["Content-Security-Policy"]
+        assert "connect-src 'self' https://wger.de" in csp
+        assert re.search(r"img-src [^;]*https:", csp)
+        assert re.search(r"media-src [^;]*https:", csp)
+
+    def test_settings_lists_saved_demos_with_reset(self, client, application, profile):
+        self._save(client, name="Cat-Cow", source="none")
+        self._save(client, name="Burpees", source="wger", wger_id=1100, title="Wall balls")
+        html = client.get("/settings").get_data(as_text=True)
+        assert "Exercise demos" in html and "Cat-Cow" in html and "Wall balls" in html
+        with application.app_context():
+            row_id = flask_app.ExerciseDemo.query.filter_by(exercise_name="Cat-Cow").one().id
+        client.post(f"/settings/exercise-demos/{row_id}/reset")
+        assert self._get(client, "Cat-Cow")["state"] == "unset"
+
+    def test_cannot_reset_another_users_demo(self, client, application, profile):
+        with application.app_context():
+            other = UserProfile(name="Other", age=40, sex="Male", fitness_level="Beginner", goals="x")
+            db.session.add(other)
+            db.session.flush()
+            row = flask_app.ExerciseDemo(user_id=other.id, exercise_name="Burpees",
+                                         family="burpee", source="none")
+            db.session.add(row)
+            db.session.commit()
+            row_id = row.id
+        client.post(f"/settings/exercise-demos/{row_id}/reset")
+        with application.app_context():
+            assert flask_app.ExerciseDemo.query.count() == 1
+
+    def test_delete_account_deletes_demos(self, client, application, profile):
+        self._save(client, name="Burpees", source="none")
+        client.post("/settings/delete-account", data={"confirm_email": "test@example.com"})
+        with application.app_context():
+            assert flask_app.ExerciseDemo.query.count() == 0
+
+
+class TestExerciseDemoYouTube:
+    def _save(self, client, url, name="Dead Bug"):
+        return client.post("/api/exercise/demo", json={"name": name, "source": "url", "url": url})
+
+    def _get(self, client, name="Dead Bug"):
+        return client.get("/api/exercise/demo", query_string={"name": name}).get_json()
+
+    @pytest.mark.parametrize("url,video_id,start,short", [
+        ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ", 0, False),
+        ("https://youtube.com/watch?feature=share&v=dQw4w9WgXcQ&t=95", "dQw4w9WgXcQ", 95, False),
+        ("https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s", "dQw4w9WgXcQ", 90, False),
+        ("https://youtu.be/dQw4w9WgXcQ?si=abc&t=42", "dQw4w9WgXcQ", 42, False),
+        ("https://youtu.be/dQw4w9WgXcQ?t=1h2m3s", "dQw4w9WgXcQ", 3723, False),
+        ("https://www.youtube.com/shorts/AbC_dEf-123", "AbC_dEf-123", 0, True),
+        ("https://www.youtube.com/embed/dQw4w9WgXcQ?start=12", "dQw4w9WgXcQ", 12, False),
+        ("https://www.youtube.com/live/dQw4w9WgXcQ", "dQw4w9WgXcQ", 0, False),
+    ])
+    def test_youtube_links_are_accepted(self, client, profile, url, video_id, start, short):
+        assert self._save(client, url).status_code == 200
+        demo = self._get(client)
+        assert demo["media"] == "youtube"
+        assert demo["youtube_id"] == video_id
+        assert demo["start"] == start
+        assert demo["short"] is short
+        assert demo["url"] == url
+
+    @pytest.mark.parametrize("url", [
+        "https://www.youtube.com/@somechannel",
+        "https://www.youtube.com/watch?list=PL123",
+        "https://youtu.be/",
+        "https://www.youtube.com/watch?v=bad id!",
+    ])
+    def test_youtube_links_that_are_not_a_video_are_refused(self, client, profile, url):
+        resp = self._save(client, url)
+        assert resp.status_code == 400
+        assert "YouTube" in resp.get_json()["error"]
+
+    def test_lookalike_hosts_are_not_youtube(self, client, profile):
+        self._save(client, "https://notyoutube.com/watch?v=dQw4w9WgXcQ")
+        assert self._get(client)["media"] == "image"
+
+    def test_csp_allows_the_privacy_enhanced_youtube_player_only(self, client, profile):
+        csp = client.get("/settings").headers["Content-Security-Policy"]
+        assert "frame-src https://www.youtube-nocookie.com" in csp
+        assert "frame-ancestors 'none'" in csp
