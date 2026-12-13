@@ -1245,6 +1245,17 @@ def suggest_sets(last_sets, reps_prescribed, sets_prescribed, *, progress=True, 
     return dict(sorted(result.items()))
 
 
+def plan_suggestion(reps_prescribed, sets_prescribed):
+    """Suggestion for an exercise with no history: the bottom of the plan's rep
+    range for each set and no weight, keyed by set number as a string; {} when
+    the prescription has no number ("AMRAP")."""
+    rep_range = _rep_range(reps_prescribed)
+    if not rep_range or not sets_prescribed:
+        return {}
+    return {str(n): {"weight": None, "reps": rep_range[0], "weight_b": None, "reps_b": None}
+            for n in range(1, sets_prescribed + 1)}
+
+
 # Edit Profile's prefill rule fields: (form/column name, label, low, high, default).
 PREFILL_RULE_FIELDS = (
     ("prefill_max_rpe", "Add-weight RPE", 5, 10, PROGRESSION_MAX_RPE),
@@ -1285,8 +1296,8 @@ def get_prefill_suggestions(profile, exercises, plan):
     """The workout page's prefill: {exercise name: {"normal": sets, "recovery": sets}}
     with sets keyed by set number as a string. Built from the last workout
     outside a recovery phase, so a deload doesn't hold progress back; the page
-    picks "recovery" when its phase dropdown is on a recovery phase. Empty when
-    the profile has prefill turned off."""
+    picks "recovery" when its phase dropdown is on a recovery phase. An exercise
+    never done gets plan_suggestion(). Empty when the profile has prefill turned off."""
     if profile.prefill_suggestions is False:
         return {}
     rules = prefill_rules(profile)
@@ -1305,11 +1316,15 @@ def get_prefill_suggestions(profile, exercises, plan):
     for ex in exercises:
         name = ex.exercise_name if hasattr(ex, "exercise_name") else ex["name"]
         perf = get_last_performance(profile.id, name, skip_phases=recovery_names)
-        if not perf:
-            continue
         progress = getattr(ex, "exercise_type", "main") == "main"
         reps = getattr(ex, "reps_prescribed", None)
         sets = getattr(ex, "sets_prescribed", None) or (ex.get("sets") if isinstance(ex, dict) else 0)
+        if not perf:
+            # Never done: the plan's reps (bottom of a range), no weight (Tim, 2026-12-13).
+            first = plan_suggestion(reps, sets)
+            if first:
+                result[name] = {"normal": first, "recovery": first}
+            continue
         normal = suggest_sets(perf["sets"], reps, sets, progress=progress, **rules)
         deload = suggest_sets(perf["sets"], reps, sets, recovery_cut=cut, **rules) if progress else normal
         if normal:
