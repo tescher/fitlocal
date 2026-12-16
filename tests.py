@@ -5396,3 +5396,139 @@ class TestExerciseDemoYouTube:
         csp = client.get("/settings").headers["Content-Security-Policy"]
         assert "frame-src https://www.youtube-nocookie.com" in csp
         assert "frame-ancestors 'none'" in csp
+
+
+class TestExerciseDemoVimeo:
+    def _save(self, client, url, name="Dead Bug"):
+        return client.post("/api/exercise/demo", json={"name": name, "source": "url", "url": url})
+
+    def _get(self, client, name="Dead Bug"):
+        return client.get("/api/exercise/demo", query_string={"name": name}).get_json()
+
+    @pytest.mark.parametrize("url,video_id,video_hash", [
+        ("https://vimeo.com/76979871", "76979871", ""),
+        ("https://www.vimeo.com/76979871?share=copy", "76979871", ""),
+        ("https://vimeo.com/76979871/8e4a1b2c3d", "76979871", "8e4a1b2c3d"),
+        ("https://vimeo.com/channels/staffpicks/76979871", "76979871", ""),
+        ("https://player.vimeo.com/video/76979871?h=8e4a1b2c3d", "76979871", "8e4a1b2c3d"),
+    ])
+    def test_vimeo_links_play_in_the_box(self, client, profile, url, video_id, video_hash):
+        assert self._save(client, url).status_code == 200
+        demo = self._get(client)
+        assert demo["media"] == "vimeo"
+        assert demo["vimeo_id"] == video_id
+        assert demo["vimeo_hash"] == video_hash
+
+    def test_vimeo_page_that_is_not_a_video_is_refused(self, client, profile):
+        resp = self._save(client, "https://vimeo.com/somechannel")
+        assert resp.status_code == 400
+        assert "Vimeo" in resp.get_json()["error"]
+
+    def test_csp_allows_the_vimeo_player(self, client, profile):
+        csp = client.get("/settings").headers["Content-Security-Policy"]
+        frame_src = re.search(r"frame-src ([^;]*);", csp).group(1).split()
+        assert frame_src == ["https://www.youtube-nocookie.com", "https://player.vimeo.com"]
+
+
+def _web_search_message(reply_json, search_urls):
+    """A fake response: a web search result block listing search_urls, then the JSON reply."""
+    results = [MagicMock(type="web_search_result", url=u, title="t") for u in search_urls]
+    blocks = [MagicMock(type="server_tool_use", name="web_search"),
+              MagicMock(type="web_search_tool_result", content=results),
+              MagicMock(type="text", text=json.dumps(reply_json))]
+    usage = _mock_usage()
+    usage.server_tool_use = MagicMock(web_search_requests=2)
+    return MagicMock(content=blocks, stop_reason="end_turn", model="claude-opus-5-5", usage=usage)
+
+
+class TestExerciseDemoWebSearch:
+    VIDEOS = {"videos": [
+        {"url": "https://www.youtube.com/watch?v=4XLEnwUr1d8", "title": "How to do a Dead Bug",
+         "channel": "Coach A", "note": "Slow, clear side view"},
+        {"url": "https://vimeo.com/76979871", "title": "Dead bug core drill", "channel": "Physio B",
+         "note": ""},
+        # Not in the search results: made up, so dropped
+        {"url": "https://www.youtube.com/watch?v=madeUpId12", "title": "Invented", "channel": "", "note": ""},
+        # Not a single video
+        {"url": "https://www.youtube.com/@coachA", "title": "Channel", "channel": "", "note": ""},
+    ]}
+    SEARCH_URLS = ["https://www.youtube.com/watch?v=4XLEnwUr1d8", "https://vimeo.com/76979871",
+                   "https://www.youtube.com/@coachA"]
+
+    def _client(self):
+        mock = MagicMock()
+        stream = mock.beta.messages.stream.return_value.__enter__.return_value
+        stream.get_final_message.return_value = _web_search_message(self.VIDEOS, self.SEARCH_URLS)
+        return mock
+
+    def _search(self, client, mock, query="Dead Bug"):
+        with patch("ai.get_client", return_value=mock):
+            return client.post("/api/exercise/demo/search", json={"query": query})
+
+    def test_returns_playable_videos_found_by_the_search(self, client, profile):
+        mock = self._client()
+        resp = self._search(client, mock)
+        assert resp.status_code == 200
+        results = resp.get_json()["results"]
+        assert [r["url"] for r in results] == ["https://www.youtube.com/watch?v=4XLEnwUr1d8",
+                                               "https://vimeo.com/76979871"]
+        yt, vimeo = results
+        assert yt["media"] == "youtube" and yt["youtube_id"] == "4XLEnwUr1d8"
+        assert yt["thumb"] == "https://i.ytimg.com/vi/4XLEnwUr1d8/mqdefault.jpg"
+        assert yt["title"] == "How to do a Dead Bug" and yt["channel"] == "Coach A"
+        assert yt["note"] == "Slow, clear side view"
+        assert vimeo["media"] == "vimeo" and vimeo["vimeo_id"] == "76979871"
+
+    def test_request_uses_web_search_limited_to_video_sites(self, client, profile):
+        import ai
+        mock = self._client()
+        self._search(client, mock, query="Cat-Cow stretch")
+        kwargs = _ai_call_kwargs(mock)
+        assert kwargs["model"] == ai.MODEL_DEMO_SEARCH
+        tool = kwargs["tools"][0]
+        assert tool["type"].startswith("web_search_") and tool["name"] == "web_search"
+        assert set(tool["allowed_domains"]) == {"youtube.com", "vimeo.com"}
+        assert tool["max_uses"] <= 3
+        assert "Cat-Cow stretch" in kwargs["messages"][0]["content"]
+        assert "temperature" not in kwargs
+
+    def test_search_is_recorded_with_its_search_fee(self, client, application, profile):
+        import ai
+        resp = self._search(client, self._client())
+        with application.app_context():
+            row = AIUsage.query.one()
+            assert row.feature == "demo_search"
+            token_cost = ai.estimate_cost("claude-opus-5-5", _mock_usage())
+            assert row.cost_usd == pytest.approx(token_cost + 2 * ai.WEB_SEARCH_PRICE)
+        assert resp.get_json()["cost_usd"] == pytest.approx(row.cost_usd)
+
+    def test_settings_names_demo_searches(self, client, profile):
+        self._search(client, self._client())
+        assert "Demo video searches" in client.get("/settings").get_data(as_text=True)
+
+    @pytest.mark.parametrize("query", ["", "   ", "x" * 201])
+    def test_bad_query_is_refused_without_calling_claude(self, client, profile, query):
+        mock = self._client()
+        resp = self._search(client, mock, query=query)
+        assert resp.status_code == 400
+        assert not mock.beta.messages.stream.called
+
+    def test_unreadable_reply_falls_back_to_the_search_results(self, client, profile):
+        mock = MagicMock()
+        msg = _web_search_message({}, self.SEARCH_URLS)
+        msg.content[-1].text = "Sorry, here are some videos."
+        mock.beta.messages.stream.return_value.__enter__.return_value.get_final_message.return_value = msg
+        results = self._search(client, mock).get_json()["results"]
+        assert [r["url"] for r in results] == self.SEARCH_URLS[:2]
+
+    def test_api_error_gives_a_friendly_message(self, client, profile):
+        mock = MagicMock()
+        mock.beta.messages.stream.side_effect = RuntimeError("boom")
+        resp = self._search(client, mock)
+        assert resp.status_code == 502
+        assert "search" in resp.get_json()["error"].lower()
+
+    def test_picker_has_wger_and_web_search_tabs(self, client, profile, active_plan):
+        html = client.get("/workout/today").get_data(as_text=True)
+        assert 'id="demoTabWger"' in html and 'id="demoTabWeb"' in html
+        assert 'id="demoSearchBtn"' in html
