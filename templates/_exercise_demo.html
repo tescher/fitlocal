@@ -26,14 +26,21 @@
 
         <!-- Picking: search wger, or use a link of your own, or none -->
         <div id="demoPicker" class="demo-pane" hidden>
-            <form class="demo-search" onsubmit="event.preventDefault(); runDemoSearch();">
-                <label for="demoSearchInput" class="visually-hidden">Search wger exercises</label>
-                <input type="search" id="demoSearchInput" autocomplete="off" placeholder="Search wger exercises" oninput="runDemoSearch()">
+            <!-- wger.de's catalog (free, searched as you type) or a web search for
+                 YouTube/Vimeo videos (a Claude call: runs only on Search) -->
+            <div class="demo-tabs" role="tablist" aria-label="Where to look">
+                <button type="button" role="tab" class="demo-tab" id="demoTabWger" aria-selected="true" aria-controls="demoResults" onclick="setDemoSearchMode('wger')">wger.de</button>
+                <button type="button" role="tab" class="demo-tab" id="demoTabWeb" aria-selected="false" aria-controls="demoResults" onclick="setDemoSearchMode('web')">Web videos</button>
+            </div>
+            <form class="demo-search" onsubmit="event.preventDefault(); runDemoSearch(true);">
+                <label for="demoSearchInput" class="visually-hidden" id="demoSearchLabel">Search wger exercises</label>
+                <input type="search" id="demoSearchInput" autocomplete="off" enterkeyhint="search" placeholder="Search wger exercises" oninput="runDemoSearch()">
+                <button type="submit" class="btn btn-primary" id="demoSearchBtn" hidden>Search</button>
             </form>
             <div class="demo-status" id="demoStatus" role="status"></div>
             <div class="demo-results" id="demoResults"></div>
             <div class="demo-other">
-                <button type="button" class="btn-link" onclick="showDemoLinkForm()">Use a YouTube video or my own link</button>
+                <button type="button" class="btn-link" onclick="showDemoLinkForm()">Use a video link or my own picture</button>
                 <button type="button" class="btn-link" onclick="saveExerciseDemo({source: 'none'})">No demo for this exercise</button>
             </div>
         </div>
@@ -41,9 +48,9 @@
         <!-- Own link -->
         <div id="demoLink" class="demo-pane" hidden>
             <form onsubmit="event.preventDefault(); saveDemoLink();">
-                <label for="demoLinkInput">Link to a YouTube video, picture or video file</label>
-                <input type="url" id="demoLinkInput" inputmode="url" autocomplete="off" placeholder="https://youtu.be/... or .../demo.mp4" required>
-                <p class="text-muted demo-hint">A YouTube video or Short (copy its Share link; a start time such as ?t=45 is kept), or a direct link to a picture (.jpg, .png, .gif, .webp) or video file (.mp4, .webm).</p>
+                <label for="demoLinkInput">Link to a video, picture or video file</label>
+                <input type="url" id="demoLinkInput" inputmode="url" autocomplete="off" placeholder="https://vimeo.com/... or .../demo.mp4" required>
+                <p class="text-muted demo-hint">A video on YouTube (a start time such as ?t=45 is kept), Vimeo, TikTok or Instagram, which plays right here, or a direct link to a picture (.jpg, .png, .gif, .webp) or video file (.mp4, .webm). Other web pages can't play inside the box.</p>
                 <div class="demo-actions">
                     <button type="button" class="btn btn-secondary" onclick="openDemoPicker()">&larr; Back</button>
                     <button type="submit" class="btn btn-primary">Save link</button>

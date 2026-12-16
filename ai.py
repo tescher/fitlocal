@@ -10,6 +10,7 @@ MODEL_PLAN = "claude-opus-5-5"
 MODEL_REVIEW = "claude-opus-5-5"
 MODEL_CHAT = "claude-sonnet-5-5"
 MODEL_CHECKIN = "claude-sonnet-5-5"  # same model as chat so both share one prompt cache
+MODEL_DEMO_SEARCH = "claude-opus-5-5"  # web search for exercise demo videos, at low effort
 
 # Server-side refusal fallback: if a safety classifier declines a request, the
 # API re-runs it on Anthropic's recommended fallback model in the same call.
@@ -24,6 +25,7 @@ PRICES = {
     "claude-opus-4-8": (5.00, 25.00, 0.50, 6.25),  # a possible refusal fallback
 }
 _UNKNOWN_MODEL_PRICE = PRICES["claude-opus-4-8"]  # err on the high side
+WEB_SEARCH_PRICE = 0.01  # USD per web search ($10 per 1,000), on top of tokens
 
 
 class AIRefusalError(Exception):
@@ -40,12 +42,15 @@ def estimate_cost(model, usage):
     input_tokens counts only uncached input; thinking is billed as output.
     """
     price_in, price_out, price_cache_read, price_cache_write = PRICES.get(model, _UNKNOWN_MODEL_PRICE)
+    searches = getattr(getattr(usage, "server_tool_use", None), "web_search_requests", 0)
+    if not isinstance(searches, int):
+        searches = 0
     return (
         (usage.input_tokens or 0) * price_in
         + (usage.output_tokens or 0) * price_out
         + (usage.cache_read_input_tokens or 0) * price_cache_read
         + (usage.cache_creation_input_tokens or 0) * price_cache_write
-    ) / 1_000_000
+    ) / 1_000_000 + searches * WEB_SEARCH_PRICE
 
 
 MAX_TOOL_ROUNDS = 3  # history lookups per chat turn before Claude must answer
@@ -554,3 +559,79 @@ def trainer_checkin(profile, workout_context, messages, on_usage=None, history=N
     reply = _send(MODEL_CHECKIN, messages, CHAT_MAX_TOKENS, "low", system=system, on_usage=on_usage,
                   history=history).strip()
     return "" if reply.strip(".").upper() == CHECKIN_PASS else reply
+
+
+# ---------------------------------------------------------------------------
+# Exercise demo videos: a web search limited to sites the demo box can play
+# ---------------------------------------------------------------------------
+
+DEMO_SEARCH_DOMAINS = ["youtube.com", "vimeo.com"]
+DEMO_SEARCH_MAX_USES = 2
+DEMO_SEARCH_MAX_RESUMES = 2  # pause_turn continuations of one search
+
+
+def _search_results(content):
+    """[{url, title}] of the pages the web search returned, in order."""
+    found = []
+    for block in content:
+        if getattr(block, "type", "") != "web_search_tool_result":
+            continue
+        results = getattr(block, "content", None)
+        if isinstance(results, list):
+            found += [{"url": r.url, "title": str(getattr(r, "title", "") or "")}
+                      for r in results if isinstance(getattr(r, "url", None), str)]
+    return found
+
+
+def find_demo_videos(query, on_usage=None):
+    """Search YouTube and Vimeo for videos that show the exercise `query` with
+    good form. Returns {"videos": [{url, title, channel, note}], "search_results": [{url, title}]}:
+    Claude's picks, best first, and every page the search returned (so callers can
+    drop links Claude didn't get from the search)."""
+    prompt = f"""Find videos that demonstrate good form for this exercise: {query}
+
+Search YouTube and Vimeo. Prefer short, clear demonstrations or tutorials of this exact
+exercise by qualified coaches, physical therapists or well-known fitness channels.
+Skip compilations, full workouts, shorts with no instruction, and videos of a different exercise.
+
+Return only JSON, no commentary:
+{{"videos": [{{"url": "the video's own link, exactly as the search returned it",
+  "title": "the video's title", "channel": "the channel or creator",
+  "note": "under 10 words on why it's a good pick"}}]}}
+List up to 8 videos, best first. Use only links from your search results; never make one up.
+If nothing fits, return {{"videos": []}}."""
+    request = dict(
+        model=MODEL_DEMO_SEARCH,
+        max_tokens=16000,
+        output_config={"effort": "low"},
+        betas=[FALLBACK_BETA],
+        fallbacks="default",
+        tools=[{"type": "web_search_20260318", "name": "web_search",
+                "max_uses": DEMO_SEARCH_MAX_USES, "allowed_domains": DEMO_SEARCH_DOMAINS}],
+    )
+    messages = [{"role": "user", "content": prompt}]
+    client = get_client()
+    search_results = []
+    for resume in range(DEMO_SEARCH_MAX_RESUMES + 1):
+        with client.beta.messages.stream(messages=messages, **request) as stream:
+            message = stream.get_final_message()
+        if on_usage:
+            on_usage(message.model, message.usage)
+        if message.stop_reason == "refusal":
+            raise AIRefusalError("Claude declined this search. Try other words.")
+        search_results += _search_results(message.content)
+        if message.stop_reason != "pause_turn" or resume == DEMO_SEARCH_MAX_RESUMES:
+            break
+        # The server paused its search loop: send the turn back unchanged to continue it.
+        messages = messages + [{"role": "assistant", "content": message.content}]
+        container = getattr(message, "container", None)
+        if isinstance(getattr(container, "id", None), str):
+            request["container"] = container.id
+    text = "".join(b.text for b in message.content if b.type == "text")
+    try:
+        videos = _extract_json(text).get("videos")
+    except (ValueError, AttributeError):
+        videos = None
+    if not isinstance(videos, list):
+        videos = []
+    return {"videos": [v for v in videos if isinstance(v, dict)], "search_results": search_results}

@@ -90,8 +90,10 @@ def set_security_headers(response):
         "img-src 'self' data: https:; "
         "media-src 'self' https:; "
         "connect-src 'self' https://wger.de; "
-        # A YouTube link plays in YouTube's privacy-enhanced (no-cookie) player.
-        "frame-src https://www.youtube-nocookie.com; "
+        # A video link plays in its site's embedded player: YouTube's
+        # privacy-enhanced (no-cookie) one, Vimeo's (with dnt=1), TikTok's, Instagram's.
+        "frame-src https://www.youtube-nocookie.com https://player.vimeo.com "
+        "https://www.tiktok.com https://www.instagram.com; "
         "font-src 'self'; "
         "frame-ancestors 'none';"
     )
@@ -298,7 +300,8 @@ def get_profile():
 DEFAULT_AI_BUDGET = 1.0
 AI_BUDGET_RANGE = (0.05, 50.0)
 AI_FEATURE_LABELS = {"chat": "Trainer chat", "checkin": "Trainer check-ins",
-                     "plan": "Plan generation", "review": "Progress reviews"}
+                     "plan": "Plan generation", "review": "Progress reviews",
+                     "demo_search": "Demo video searches"}
 
 CHAT_KEY_RE = re.compile(r"[0-9a-f]{32}")
 
@@ -426,10 +429,15 @@ TRANSITION_REST_SECONDS = 15  # warm-up, cool-down and superset changeovers
 _REST_UNIT = r"(s|secs?|seconds?|mins?|minutes?)\b"
 _REST_AMOUNT = r"(?:\d+\s*(?:-|to|–)\s*)?(\d+)"  # a range like "30-45" uses its upper end
 # "Rest 45 s", "Rest: 45 s", "rest ~45s", "Rest 30-45 s", "Rest 1:30" ...
-_REST_DURATION = (r"\brest\s*:?\s*(?:for\s+|of\s+|about\s+|~\s*)?"
-                  r"(?:(\d+):(\d{2})|" + _REST_AMOUNT + r"\s*" + _REST_UNIT + r")")
-# ... and "45 s rest", "45-second rest", "45 sec of rest".
-_DURATION_REST = _REST_AMOUNT + r"\s*-?\s*" + _REST_UNIT + r"\s*(?:of\s+)?rest\b"
+# "Recover 45 s", and "Pause 30 s between sides" (a pause without "between"
+# is a tempo pause inside a rep, not a rest).
+_REST_DURATION = (r"\b(?:rest|recover(?:y)?|pause(?=[^.;]*\bbetween\b))\s*:?\s*"
+                  r"(?:for\s+|of\s+|about\s+|~\s*)?"
+                  r"(?:(\d*):(\d{2})|" + _REST_AMOUNT + r"\s*" + _REST_UNIT + r")")
+# ... and "45 s rest", "45-second rest", "45 sec of rest", "30 s break",
+# "30 s between rounds".
+_DURATION_REST = (_REST_AMOUNT + r"\s*-?\s*" + _REST_UNIT
+                  + r"\s*(?:(?:of\s+)?(?:rest|recovery|break)\b|between\b)")
 _PAIR_REST = re.compile(r"^\s*after\s+(?:the\s+|each\s+)?(?:pair|both|completing|superset|round)", re.I)
 _SUPERSET_LABEL = re.compile(r"^\s*([A-Z])(\d)\b")
 
@@ -446,8 +454,8 @@ def rest_from_text(text):
             continue
         m = re.search(_REST_DURATION, sentence, re.I)
         if m:
-            if m.group(1):
-                seconds = int(m.group(1)) * 60 + int(m.group(2))
+            if m.group(2):
+                seconds = int(m.group(1) or 0) * 60 + int(m.group(2))
             else:
                 seconds = int(m.group(3)) * (60 if m.group(4).lower().startswith("m") else 1)
         else:
@@ -466,7 +474,8 @@ def planned_rests(exercises):
     {name: {"rest", "group", "round", "final"}}.
 
     - "rest": the clock of an exercise that is not in a superset. Warm-up and
-      cool-down: a 15 s transition unless the notes give a rest. Main: the
+      cool-down: the rest in the notes, else their rest_seconds, else a 15 s
+      transition. Main: the
       planned rest_seconds (90 s when none).
     - "group": the superset letter shared by a pair written in the plan's notes
       (A1/A2, B1/B2, ...; or an unlabelled "go straight into" with the next
@@ -500,7 +509,8 @@ def planned_rests(exercises):
     for e in exercises:
         text = texts[e.exercise_name]
         if e.exercise_type in ("warmup", "cooldown"):
-            rest = text[0] if text else TRANSITION_REST_SECONDS
+            # Tim, 2026-12-15: the page shows "Rest: 30s", so the clock uses it.
+            rest = text[0] if text else int(e.rest_seconds or 0) or TRANSITION_REST_SECONDS
         else:
             rest = int(e.rest_seconds or 0) or REST_FALLBACK_SECONDS
         rests[e.exercise_name] = {"rest": rest, "group": None,
@@ -3642,6 +3652,43 @@ def api_exercise_demo():
     except demos.DemoError as e:
         return jsonify({"error": str(e)}), 400
     return jsonify(demo)
+
+
+DEMO_SEARCH_MAX_QUERY = 200
+
+
+@app.route("/api/exercise/demo/search", methods=["POST"])
+@login_required
+def api_exercise_demo_search():
+    """POST JSON {query}: YouTube/Vimeo videos of the exercise, found by a
+    Claude web search (ai.find_demo_videos, demos.web_results). Each search
+    is recorded as "demo_search" AI usage; the reply says what it cost."""
+    import ai
+    profile = get_profile()
+    if not profile:
+        return jsonify({"error": "Set up your profile first."}), 400
+    query = " ".join(str((request.get_json(silent=True) or {}).get("query") or "").split())
+    if not query:
+        return jsonify({"error": "Type what to search for."}), 400
+    if len(query) > DEMO_SEARCH_MAX_QUERY:
+        return jsonify({"error": "That search is too long."}), 400
+    record = record_ai_usage(profile.id, "demo_search")
+    spent = []
+
+    def on_usage(model, usage):
+        record(model, usage)
+        spent.append(ai.estimate_cost(model, usage))
+
+    try:
+        found = ai.find_demo_videos(query, on_usage=on_usage)
+    except ai.AIRefusalError as e:
+        return jsonify({"error": str(e), "cost_usd": sum(spent)}), 400
+    except Exception:
+        app.logger.exception("Demo video search failed")
+        return jsonify({"error": "The video search didn't work. Try again in a minute.",
+                        "cost_usd": sum(spent)}), 502
+    return jsonify({"results": demos.web_results(found["videos"], found["search_results"]),
+                    "cost_usd": sum(spent)})
 
 
 @app.route("/settings/exercise-demos/<int:demo_id>/reset", methods=["POST"])

@@ -2673,3 +2673,98 @@ a.wg-day:hover, a.wg-day:focus-visible { outline: 2px solid var(--text); outline
     aspect-ratio: 9 / 16;
     max-width: 100%;
 }
+/* Demo picker: wger.de catalog or web video search */
+.demo-tabs {
+    display: flex;
+    gap: 0.25rem;
+    margin-bottom: 0.6rem;
+    border-bottom: 1px solid var(--border);
+}
+.demo-tab {
+    flex: 1 1 0;
+    min-height: 44px;
+    padding: 0.5rem 0.75rem;
+    background: none;
+    border: none;
+    border-bottom: 3px solid transparent;
+    margin-bottom: -1px;
+    color: var(--text-muted);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+.demo-tab[aria-selected="true"] {
+    color: var(--primary);
+    border-bottom-color: var(--primary);
+}
+.demo-search {
+    display: flex;
+    gap: 0.5rem;
+}
+.demo-search input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.demo-search .btn {
+    flex: 0 0 auto;
+}
+.demo-search .btn[hidden] {
+    display: none;
+}
+.demo-results-web {
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+}
+.demo-result-pic-wide {
+    aspect-ratio: 16 / 9;
+}
+.demo-result-pic-wide img {
+    object-fit: cover;
+}
+.demo-result-meta {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    padding: 0 0.5rem 0.5rem;
+    margin-top: -0.25rem;
+    line-height: 1.25;
+}
+.demo-stage .demo-social {
+    height: min(70vh, 640px);
+}
+.demo-result-pic-wide {
+    overflow: hidden;
+}
+.demo-result-pic-wide img {
+    position: absolute;
+    inset: 0;
+}
+@media (max-width: 600px) {
+    /* Phone: one row per video, thumbnail beside the title */
+    .demo-results-web {
+        grid-template-columns: 1fr;
+    }
+    .demo-result-web {
+        display: grid;
+        grid-template-columns: 128px 1fr;
+        grid-template-rows: auto 1fr;
+        column-gap: 0.6rem;
+    }
+    .demo-result-web .demo-result-pic-wide {
+        grid-row: 1 / 3;
+        border-bottom: none;
+        border-right: 1px solid var(--border);
+        align-self: stretch;
+        width: 128px;
+        aspect-ratio: auto;
+        min-height: 72px;
+    }
+    .demo-result-web .demo-result-name {
+        padding: 0.45rem 0.5rem 0.2rem 0;
+    }
+    .demo-result-web .demo-result-meta {
+        padding: 0 0.5rem 0.45rem 0;
+        margin-top: 0;
+    }
+    .demo-result-web .demo-badge {
+        font-size: 0.65rem;
+    }
+}
