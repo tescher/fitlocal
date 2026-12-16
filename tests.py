@@ -5427,7 +5427,29 @@ class TestExerciseDemoVimeo:
     def test_csp_allows_the_vimeo_player(self, client, profile):
         csp = client.get("/settings").headers["Content-Security-Policy"]
         frame_src = re.search(r"frame-src ([^;]*);", csp).group(1).split()
-        assert frame_src == ["https://www.youtube-nocookie.com", "https://player.vimeo.com"]
+        assert frame_src == ["https://www.youtube-nocookie.com", "https://player.vimeo.com",
+                             "https://www.tiktok.com", "https://www.instagram.com"]
+
+    @pytest.mark.parametrize("url,media,video_id", [
+        ("https://www.tiktok.com/@coach.a/video/7301234567890123456?lang=en", "tiktok", "7301234567890123456"),
+        ("https://www.tiktok.com/embed/v2/7301234567890123456", "tiktok", "7301234567890123456"),
+        ("https://www.instagram.com/reel/C1a2B3c4D5e/?igsh=xyz", "instagram", "C1a2B3c4D5e"),
+        ("https://instagram.com/p/C1a2B3c4D5e/", "instagram", "C1a2B3c4D5e"),
+    ])
+    def test_tiktok_and_instagram_links_play_in_the_box(self, client, profile, url, media, video_id):
+        assert self._save(client, url).status_code == 200
+        demo = self._get(client)
+        assert demo["media"] == media and demo["video_id"] == video_id
+
+    @pytest.mark.parametrize("url,site", [
+        ("https://vm.tiktok.com/ZMabc123/", "TikTok"),
+        ("https://www.tiktok.com/@coach.a", "TikTok"),
+        ("https://www.instagram.com/coach.a/", "Instagram"),
+    ])
+    def test_social_links_that_are_not_a_video_are_refused(self, client, profile, url, site):
+        resp = self._save(client, url)
+        assert resp.status_code == 400
+        assert site in resp.get_json()["error"]
 
 
 def _web_search_message(reply_json, search_urls):
