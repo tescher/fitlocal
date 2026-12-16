@@ -509,7 +509,9 @@ Workout length: any time target for a session (for example 45 minutes, in their 
 
 Rest: they tap a rest clock as each set ends, so the time between two rest-clock taps is their rest plus the next set itself, not all rest. "Rested ~N s" figures already take the working time out (about 3 s a rep); use those. Don't work out rest from tap gaps or the total time yourself.
 
-You can read their whole workout log with the history tools: past workouts with their dates and start times, every logged set, and their notes. When they ask about a past workout, a previous time, a past weight, or how often they train, and the answer isn't above, look it up rather than guessing or saying you can't see it. Times from the tools are already in their local time."""
+You can read their whole workout log with the history tools: past workouts with their dates and start times, every logged set, and their notes. When they ask about a past workout, a previous time, a past weight, or how often they train, and the answer isn't above, look it up rather than guessing or saying you can't see it. Times from the tools are already in their local time.
+
+Email: when they ask you to email or message them something (for example "send me a message about ..."), write it and send it with send_email; it goes only to their own account address. Use it only when they ask in this chat, never on your own and never in a check-in. Make the email complete on its own (it is read later, away from the workout): plain text, a clear subject, the specifics they asked for. Then tell them in one short sentence that it's sent, or that it didn't go through if the tool says so."""
 
 
 def chat_with_trainer(profile, workout_context, messages, on_usage=None, history=None):

@@ -111,6 +111,24 @@ Tap 🎤, speak, and pause: your message sends when you stop talking (tap 🎤 a
 
 ---
 
+### 9. Optional: Let the Coach Email You
+
+In the trainer chat you can ask "Send me a message about ..." and the coach emails it to your account's
+own address (one email per message, at most 10 a day; check-ins never send mail). It needs an SMTP
+server. Add these to `.env` and restart:
+
+```
+SMTP_HOST=smtp.us.opalstack.com
+SMTP_PORT=587            # 587 = STARTTLS, 465 = SSL
+SMTP_USER=your_mailbox   # Opalstack: the mailbox name, not the address
+SMTP_PASSWORD=mailbox_password
+MAIL_FROM=FitLocal Coach <coach@your-domain.com>
+```
+
+On Opalstack, create a mailbox under **Email → Add Mailbox** (its first password is in the dashboard's
+notice log). `MAIL_FROM` must be an address on a domain you've added to the Opalstack dashboard. Opalstack
+allows 750 messages a day for the whole account. With `SMTP_HOST` blank the coach says email isn't set up.
+
 ## User Accounts & Registration
 
 FitLocal uses an email whitelist to control who can register. Registration is closed unless a user's email appears in `instance/whitelist.txt`.

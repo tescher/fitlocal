@@ -215,6 +215,18 @@ class AIUsage(db.Model):
     chat_key = db.Column(db.String(32), nullable=True, index=True)
 
 
+class CoachEmail(db.Model):
+    """An email the trainer chat sent at the user's request (send_email tool).
+    Kept for the daily limit and as a record of what went out."""
+    __tablename__ = "coach_email"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user_profile.id"), nullable=False, index=True)
+    chat_key = db.Column(db.String(64), nullable=True)
+    to_address = db.Column(db.String(255), nullable=False)
+    subject = db.Column(db.String(200), nullable=False)
+    sent_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 class AIJob(db.Model):
     """A slow Claude request (plan generation) running in a background thread.
 
