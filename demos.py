@@ -147,13 +147,90 @@ def youtube_video(url):
     return video_id, start, short
 
 
-def media_kind(url):
-    """"youtube" for a YouTube video, "video" for a link to a video file, else "image"."""
+_VIMEO_HOSTS = ("vimeo.com", "www.vimeo.com", "player.vimeo.com")
+_VIMEO_HASH = re.compile(r"^[0-9a-f]{6,20}$")
+
+
+def vimeo_video(url):
+    """(video id, privacy hash or "", start seconds) for a Vimeo video link,
+    None for a link elsewhere. Raises DemoError for a Vimeo link that isn't one video.
+    Unlisted videos carry a hash: vimeo.com/<id>/<hash> or ?h=<hash>."""
+    parsed = urlparse(url or "")
+    host = (parsed.hostname or "").lower()
+    if host not in _VIMEO_HOSTS:
+        return None
+    parts = [p for p in parsed.path.split("/") if p]
+    if host == "player.vimeo.com" and parts[:1] == ["video"]:
+        parts = parts[1:]
+    elif parts and not parts[0].isdigit():
+        # vimeo.com/channels/<name>/<id>, /groups/<name>/videos/<id>: from the last number on
+        numbers = [i for i, p in enumerate(parts) if p.isdigit()]
+        parts = parts[numbers[-1]:] if numbers else []
+    video_id = parts[0] if parts and parts[0].isdigit() else ""
+    if not video_id:
+        raise DemoError("That Vimeo link isn't a single video. Open the video and copy its link.")
+    video_hash = (parse_qs(parsed.query).get("h") or [""])[0]
+    if not video_hash and len(parts) > 1 and _VIMEO_HASH.match(parts[1]):
+        video_hash = parts[1]
+    if video_hash and not _VIMEO_HASH.match(video_hash):
+        video_hash = ""
+    start = _seconds(re.sub(r"^t=", "", parsed.fragment or ""))
+    return video_id, video_hash, start
+
+
+_TIKTOK_HOSTS = ("tiktok.com", "www.tiktok.com", "m.tiktok.com")
+_INSTAGRAM_HOSTS = ("instagram.com", "www.instagram.com")
+_INSTAGRAM_CODE = re.compile(r"^[A-Za-z0-9_-]{5,40}$")
+
+
+def social_video(url):
+    """("tiktok", video id) or ("instagram", post code) for a TikTok video or
+    Instagram post/reel link, None for a link elsewhere. Raises DemoError for a
+    link on those sites that isn't one video."""
+    parsed = urlparse(url or "")
+    host = (parsed.hostname or "").lower()
+    parts = [p for p in parsed.path.split("/") if p]
+    if host in ("vm.tiktok.com", "vt.tiktok.com"):
+        raise DemoError("TikTok share links can't play here. Open the video in a browser "
+                        "and copy the address (tiktok.com/@name/video/...).")
+    if host in _TIKTOK_HOSTS:
+        if len(parts) >= 3 and parts[0].startswith("@") and parts[1] == "video" and parts[2].isdigit():
+            return "tiktok", parts[2]
+        if len(parts) >= 3 and parts[:2] == ["embed", "v2"] and parts[2].isdigit():
+            return "tiktok", parts[2]
+        raise DemoError("That TikTok link isn't a single video. Open the video and copy its address.")
+    if host in _INSTAGRAM_HOSTS:
+        if len(parts) >= 2 and parts[0] in ("p", "reel", "reels", "tv") and _INSTAGRAM_CODE.match(parts[1]):
+            return "instagram", parts[1]
+        raise DemoError("That Instagram link isn't a single post or reel. Open it and copy its link.")
+    return None
+
+
+def video_link(url):
+    """What the page needs to play a YouTube, Vimeo, TikTok or Instagram link in
+    the demo box (in that site's embedded player), or None if it isn't one of
+    those (or isn't a single video)."""
     try:
-        if youtube_video(url):
-            return "youtube"
+        yt = youtube_video(url)
+        vm = None if yt else vimeo_video(url)
+        social = None if yt or vm else social_video(url)
     except DemoError:
-        pass
+        return None
+    if social:
+        return {"media": social[0], "video_id": social[1]}
+    if yt:
+        return {"media": "youtube", "youtube_id": yt[0], "start": yt[1], "short": yt[2]}
+    if vm:
+        return {"media": "vimeo", "vimeo_id": vm[0], "vimeo_hash": vm[1], "start": vm[2]}
+    return None
+
+
+def media_kind(url):
+    """"youtube", "vimeo", "tiktok" or "instagram" for a video on those sites
+    (played in their embedded player), "video" for a link to a video file, else "image"."""
+    link = video_link(url)
+    if link:
+        return link["media"]
     path = urlparse(url or "").path.lower()
     return "video" if path.endswith(_VIDEO_EXTENSIONS) else "image"
 
@@ -178,9 +255,11 @@ def _as_dict(row=None, seed_id=None):
         out["wger_id"] = row.wger_id
     else:
         out["url"] = row.url
-        out["media"] = media_kind(row.url)
-        if out["media"] == "youtube":
-            out["youtube_id"], out["start"], out["short"] = youtube_video(row.url)
+        link = video_link(row.url)
+        if link:
+            out.update(link)
+        else:
+            out["media"] = media_kind(row.url)
     return out
 
 
@@ -188,7 +267,8 @@ def get_demo(user_id, name):
     """The demo to show for this exercise, as JSON for the page:
     {"state": "unset"} / {"state": "none"} /
     {"state": "set", "source": "wger", "wger_id", "seeded", "title"} /
-    {"state": "set", "source": "url", "url", "media": "image"|"video", "title"}."""
+    {"state": "set", "source": "url", "url", "media": "image"|"video"|"youtube"|"vimeo", "title"}
+    plus video_link()'s fields for a YouTube or Vimeo video."""
     row = _row_for(user_id, name)
     return _as_dict(row, None if row else seed_wger_id(name))
 
@@ -203,7 +283,9 @@ def _clean_url(url):
     if (len(url) > MAX_URL_LENGTH or parsed.scheme not in ("http", "https")
             or not parsed.netloc or re.search(r"\s", url)):
         raise DemoError("Paste a link that starts with https:// to a picture, a video file or a YouTube video.")
-    youtube_video(url)  # a YouTube link must be one video
+    youtube_video(url)  # a YouTube, Vimeo, TikTok or Instagram link must be one video
+    vimeo_video(url)
+    social_video(url)
     return url
 
 
@@ -264,3 +346,48 @@ def reset_demo(user_id, demo_id):
     db.session.delete(row)
     db.session.commit()
     return True
+
+
+MAX_WEB_RESULTS = 8
+
+
+def _clip(value, limit):
+    return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+
+def _video_key(link):
+    return (link["media"], link.get("youtube_id") or link.get("vimeo_id") or link.get("video_id"))
+
+
+def web_results(videos, search_results):
+    """The demo box's web search results from ai.find_demo_videos(): Claude's
+    picks that are a single YouTube or Vimeo video found by the search (a link
+    the search didn't return is dropped as made up), else the playable pages the
+    search returned. Each: {url, title, channel, note, thumb} plus video_link()."""
+    found = {}
+    for r in search_results:
+        link = video_link(r.get("url"))
+        if link:
+            found.setdefault(_video_key(link), r)
+    out, seen = [], set()
+
+    def add(item):
+        link = video_link(item.get("url"))
+        if not link or _video_key(link) in seen:
+            return
+        if found and _video_key(link) not in found:
+            return
+        seen.add(_video_key(link))
+        entry = {"url": _clip(item["url"], MAX_URL_LENGTH), "title": _clip(item.get("title"), 200),
+                 "channel": _clip(item.get("channel"), 100), "note": _clip(item.get("note"), 120)}
+        entry.update(link)
+        entry["thumb"] = ("https://i.ytimg.com/vi/%s/mqdefault.jpg" % link["youtube_id"]
+                          if link["media"] == "youtube" else "")
+        out.append(entry)
+
+    for v in videos:
+        add(v)
+    if not out:
+        for r in search_results:
+            add(r)
+    return out[:MAX_WEB_RESULTS]

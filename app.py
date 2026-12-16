@@ -90,8 +90,10 @@ def set_security_headers(response):
         "img-src 'self' data: https:; "
         "media-src 'self' https:; "
         "connect-src 'self' https://wger.de; "
-        # A YouTube link plays in YouTube's privacy-enhanced (no-cookie) player.
-        "frame-src https://www.youtube-nocookie.com; "
+        # A video link plays in its site's embedded player: YouTube's
+        # privacy-enhanced (no-cookie) one, Vimeo's (with dnt=1), TikTok's, Instagram's.
+        "frame-src https://www.youtube-nocookie.com https://player.vimeo.com "
+        "https://www.tiktok.com https://www.instagram.com; "
         "font-src 'self'; "
         "frame-ancestors 'none';"
     )
@@ -298,7 +300,8 @@ def get_profile():
 DEFAULT_AI_BUDGET = 1.0
 AI_BUDGET_RANGE = (0.05, 50.0)
 AI_FEATURE_LABELS = {"chat": "Trainer chat", "checkin": "Trainer check-ins",
-                     "plan": "Plan generation", "review": "Progress reviews"}
+                     "plan": "Plan generation", "review": "Progress reviews",
+                     "demo_search": "Demo video searches"}
 
 CHAT_KEY_RE = re.compile(r"[0-9a-f]{32}")
 
@@ -3649,6 +3652,43 @@ def api_exercise_demo():
     except demos.DemoError as e:
         return jsonify({"error": str(e)}), 400
     return jsonify(demo)
+
+
+DEMO_SEARCH_MAX_QUERY = 200
+
+
+@app.route("/api/exercise/demo/search", methods=["POST"])
+@login_required
+def api_exercise_demo_search():
+    """POST JSON {query}: YouTube/Vimeo videos of the exercise, found by a
+    Claude web search (ai.find_demo_videos, demos.web_results). Each search
+    is recorded as "demo_search" AI usage; the reply says what it cost."""
+    import ai
+    profile = get_profile()
+    if not profile:
+        return jsonify({"error": "Set up your profile first."}), 400
+    query = " ".join(str((request.get_json(silent=True) or {}).get("query") or "").split())
+    if not query:
+        return jsonify({"error": "Type what to search for."}), 400
+    if len(query) > DEMO_SEARCH_MAX_QUERY:
+        return jsonify({"error": "That search is too long."}), 400
+    record = record_ai_usage(profile.id, "demo_search")
+    spent = []
+
+    def on_usage(model, usage):
+        record(model, usage)
+        spent.append(ai.estimate_cost(model, usage))
+
+    try:
+        found = ai.find_demo_videos(query, on_usage=on_usage)
+    except ai.AIRefusalError as e:
+        return jsonify({"error": str(e), "cost_usd": sum(spent)}), 400
+    except Exception:
+        app.logger.exception("Demo video search failed")
+        return jsonify({"error": "The video search didn't work. Try again in a minute.",
+                        "cost_usd": sum(spent)}), 502
+    return jsonify({"results": demos.web_results(found["videos"], found["search_results"]),
+                    "cost_usd": sum(spent)})
 
 
 @app.route("/settings/exercise-demos/<int:demo_id>/reset", methods=["POST"])

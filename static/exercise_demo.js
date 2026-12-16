@@ -15,6 +15,11 @@
     const CATALOG_KEY = 'fitlocal.wgerCatalog.v1';
     const CATALOG_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
     const MAX_RESULTS = 30;
+    const MODE_KEY = 'fitlocal.demoSearchMode';
+    const WEB_CACHE_KEY = 'fitlocal.demoWebSearch.v1';
+    const WEB_CACHE_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
+    const WEB_CACHE_MAX_ENTRIES = 60;
+    const SITE_NAMES = {youtube: 'YouTube', vimeo: 'Vimeo', tiktok: 'TikTok', instagram: 'Instagram'};
 
     const demos = window.EXERCISE_DEMOS || {};
     const infoCache = {};
@@ -22,6 +27,10 @@
     let catalogPromise = null;
     let current = null;          // exercise name the modal is open for
     let preview = null;          // search result being previewed
+    let searchMode = 'wger';     // 'wger' (catalog) or 'web' (Claude web search for videos)
+    let webSearchRun = 0;        // bumps per web search, so a stale answer is ignored
+    let webResults = null;       // results on screen in web mode
+    try { if (localStorage.getItem(MODE_KEY) === 'web') searchMode = 'web'; } catch (e) { /* default */ }
 
     const $ = function (id) { return document.getElementById(id); };
 
@@ -192,13 +201,41 @@
 
     function stopMedia() {
         $('demoStage').querySelectorAll('video').forEach(function (v) { v.pause(); });
+        // An embedded player (YouTube, Vimeo…) can only be stopped by removing it.
+        $('demoStage').querySelectorAll('iframe').forEach(function (f) { f.remove(); });
+    }
+
+    // Each site's embedded player; the CSP's frame-src lists these hosts.
+    function embedUrl(item) {
+        if (item.kind === 'vimeo') {
+            return 'https://player.vimeo.com/video/' + encodeURIComponent(item.vimeoId) + '?dnt=1&playsinline=1' +
+                (item.vimeoHash ? '&h=' + encodeURIComponent(item.vimeoHash) : '') +
+                (item.start ? '#t=' + item.start + 's' : '');
+        }
+        if (item.kind === 'tiktok') return 'https://www.tiktok.com/embed/v2/' + encodeURIComponent(item.videoId);
+        return 'https://www.instagram.com/p/' + encodeURIComponent(item.videoId) + '/embed/';
+    }
+
+    // A saved link or a web search result, in the shape renderStage() takes.
+    function linkItem(d) {
+        if (SITE_NAMES[d.media]) {
+            return {kind: d.media, src: d.url, youtubeId: d.youtube_id, start: d.start, short: d.short,
+                    vimeoId: d.vimeo_id, vimeoHash: d.vimeo_hash, videoId: d.video_id,
+                    channel: d.channel || ''};
+        }
+        return {kind: d.media === 'video' ? 'video' : 'image', src: d.url};
     }
 
     function renderStage(item, posterSrc) {
         stopMedia();
         const stage = $('demoStage');
         stage.innerHTML = '';
-        if (item.kind === 'youtube') {
+        if (item.kind === 'vimeo' || item.kind === 'tiktok' || item.kind === 'instagram') {
+            stage.appendChild(el('iframe', {src: embedUrl(item), title: SITE_NAMES[item.kind] + ' demo for ' + current,
+                loading: 'lazy', allow: 'autoplay; fullscreen; picture-in-picture; encrypted-media',
+                referrerpolicy: 'strict-origin-when-cross-origin', allowfullscreen: '',
+                class: item.kind === 'vimeo' ? 'demo-youtube' : 'demo-youtube demo-youtube-short demo-social'}));
+        } else if (item.kind === 'youtube') {
             // YouTube's privacy-enhanced player (no cookies until play); the CSP allows only this frame host.
             const src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(item.youtubeId) +
                 '?rel=0&playsinline=1' + (item.start ? '&start=' + item.start : '');
@@ -217,7 +254,12 @@
         } else {
             const img = el('img', {alt: 'Demo for ' + current});
             img.src = item.src;
-            img.addEventListener('error', function () { showError("This picture didn't load."); });
+            img.addEventListener('error', function () {
+                img.remove();
+                showError(item.poster ? "This picture didn't load."
+                    : "This link didn't load as a picture. A web page can't play inside the box: " +
+                      "use a YouTube, Vimeo, TikTok or Instagram video, or a link to the picture or video file itself.");
+            });
             stage.appendChild(img);
         }
     }
@@ -226,9 +268,10 @@
         const credit = $('demoCredit');
         credit.innerHTML = '';
         if (!wgerId) {
-            credit.appendChild(el('span', {}, 'From your link · '));
+            const site = SITE_NAMES[item.kind];
+            credit.appendChild(el('span', {}, (site ? site + (item.channel ? ': ' + item.channel : '') : 'From your link') + ' · '));
             credit.appendChild(el('a', {href: item.src, target: '_blank', rel: 'noopener noreferrer'},
-                                   item.kind === 'youtube' ? 'Open on YouTube' : 'Open link'));
+                                   site ? 'Open on ' + site : 'Open link'));
             return;
         }
         const lic = LICENSES[item.license];
@@ -295,11 +338,9 @@
         showPane('demoView');
         $('demoViewActions').hidden = false;
         $('demoPreviewActions').hidden = true;
-        $('exerciseDemoSubtitle').textContent = '';
+        $('exerciseDemoSubtitle').textContent = demo.title || '';
         $('demoThumbs').innerHTML = '';
-        const item = demo.media === 'youtube'
-            ? {kind: 'youtube', src: demo.url, youtubeId: demo.youtube_id, start: demo.start, short: demo.short}
-            : {kind: demo.media === 'video' ? 'video' : 'image', src: demo.url};
+        const item = linkItem(demo);
         renderStage(item);
         renderCredit(item, null);
     }
@@ -307,6 +348,133 @@
     function showDemo(demo) {
         if (demo.source === 'url') showLink(demo);
         else showWger(demo.wger_id, demo.title, false);
+    }
+
+    // ---- Web search: YouTube and Vimeo videos, found by Claude (POST /api/exercise/demo/search) ----
+
+    function webCacheKey(query) { return normalizeName(query).join(' '); }
+
+    function readWebCache() {
+        try { return JSON.parse(localStorage.getItem(WEB_CACHE_KEY) || '{}') || {}; } catch (e) { return {}; }
+    }
+
+    function cachedWebResults(query) {
+        const hit = readWebCache()[webCacheKey(query)];
+        return hit && Date.now() - hit.at < WEB_CACHE_MAX_AGE_MS ? hit.results : null;
+    }
+
+    function saveWebResults(query, results) {
+        const cache = readWebCache();
+        cache[webCacheKey(query)] = {at: Date.now(), results: results};
+        const keys = Object.keys(cache).sort(function (a, b) { return cache[b].at - cache[a].at; });
+        keys.slice(WEB_CACHE_MAX_ENTRIES).forEach(function (k) { delete cache[k]; });
+        try { localStorage.setItem(WEB_CACHE_KEY, JSON.stringify(cache)); } catch (e) { /* keep going */ }
+    }
+
+    function cents(usd) {
+        return usd >= 0.995 ? '$' + usd.toFixed(2) : Math.max(1, Math.round(usd * 100)) + '¢';
+    }
+
+    function renderWebResults(items) {
+        webResults = items;
+        const box = $('demoResults');
+        box.innerHTML = '';
+        items.forEach(function (it) {
+            const b = el('button', {type: 'button', class: 'demo-result demo-result-web'});
+            const pic = el('span', {class: 'demo-result-pic demo-result-pic-wide'});
+            if (it.thumb) pic.appendChild(el('img', {src: it.thumb, alt: '', loading: 'lazy'}));
+            else pic.appendChild(el('span', {class: 'demo-result-play', 'aria-hidden': 'true'}, '▶'));
+            pic.appendChild(el('span', {class: 'demo-badge'}, '▶ ' + (SITE_NAMES[it.media] || 'Video')));
+            b.appendChild(pic);
+            b.appendChild(el('span', {class: 'demo-result-name'}, it.title || it.url));
+            const meta = [it.channel, it.note].filter(Boolean).join(' · ');
+            if (meta) b.appendChild(el('span', {class: 'demo-result-meta'}, meta));
+            b.addEventListener('click', function () { showWebPreview(it); });
+            box.appendChild(b);
+        });
+    }
+
+    function showWebPreview(it) {
+        preview = Object.assign({web: true}, it);
+        showPane('demoView');
+        $('demoViewActions').hidden = true;
+        $('demoPreviewActions').hidden = false;
+        $('exerciseDemoSubtitle').textContent = it.title || (SITE_NAMES[it.media] || '') + ' video';
+        $('demoThumbs').innerHTML = '';
+        const item = linkItem(it);
+        renderStage(item);
+        renderCredit(item, null);
+    }
+
+    // Typing only shows earlier results for the same words; a search (a paid
+    // Claude call) runs when Search is tapped.
+    function showWebHint() {
+        const query = $('demoSearchInput').value.trim();
+        const cached = query && cachedWebResults(query);
+        if (cached) {
+            renderWebResults(cached);
+            $('demoStatus').textContent = (cached.length ? 'From your earlier search. ' : 'Your earlier search found nothing. ') +
+                'Tap Search to look again.';
+        } else {
+            renderWebResults([]);
+            $('demoStatus').textContent = query
+                ? 'Tap Search to find videos on YouTube and Vimeo. Each search costs about 5–15¢.'
+                : 'Type an exercise name.';
+        }
+    }
+
+    async function runWebSearch() {
+        const query = $('demoSearchInput').value.trim();
+        if (!query) { showWebHint(); return; }
+        const run = ++webSearchRun;
+        const btn = $('demoSearchBtn');
+        btn.disabled = true;
+        btn.textContent = 'Searching…';
+        renderWebResults([]);
+        $('demoStatus').textContent = 'Searching YouTube and Vimeo for “' + query + '”. This takes about 20 seconds.';
+        let resp, data;
+        try {
+            resp = await fetch('/api/exercise/demo/search', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json',
+                          'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content},
+                body: JSON.stringify({query: query}),
+            });
+            data = await resp.json();
+        } catch (e) {
+            data = {error: "Couldn't reach FitLocal. Check the connection and try again."};
+            resp = null;
+        }
+        if (run !== webSearchRun) return;  // a newer search, or the box moved on
+        btn.disabled = false;
+        btn.textContent = 'Search';
+        if (resp && resp.ok) saveWebResults(query, data.results);
+        if (searchMode !== 'web' || $('demoPicker').hidden) return;
+        if (!resp || !resp.ok) {
+            $('demoStatus').textContent = data.error || "The search didn't work.";
+            return;
+        }
+        renderWebResults(data.results);
+        const cost = data.cost_usd ? ' · this search cost about ' + cents(data.cost_usd) : '';
+        $('demoStatus').textContent = (data.results.length
+            ? data.results.length + (data.results.length === 1 ? ' video' : ' videos')
+            : 'No videos found. Try other words') + cost;
+    }
+
+    function setDemoSearchMode(mode) {
+        searchMode = mode === 'web' ? 'web' : 'wger';
+        try { localStorage.setItem(MODE_KEY, searchMode); } catch (e) { /* this page only */ }
+        const web = searchMode === 'web';
+        $('demoTabWger').setAttribute('aria-selected', String(!web));
+        $('demoTabWeb').setAttribute('aria-selected', String(web));
+        $('demoSearchBtn').hidden = !web;
+        const label = web ? 'Search YouTube and Vimeo' : 'Search wger exercises';
+        $('demoSearchInput').placeholder = label;
+        $('demoSearchLabel').textContent = label;
+        $('demoResults').classList.toggle('demo-results-web', web);
+        $('demoStatus').textContent = '';
+        $('demoResults').innerHTML = '';
+        runDemoSearch();
     }
 
     function renderResults(items) {
@@ -328,7 +496,13 @@
         });
     }
 
-    async function runDemoSearch() {
+    // submitted: the Search button or Enter (web mode searches only then).
+    async function runDemoSearch(submitted) {
+        if (searchMode === 'web') {
+            if (submitted === true) runWebSearch();
+            else showWebHint();
+            return;
+        }
         const query = $('demoSearchInput').value;
         const status = $('demoStatus');
         if (!catalog) status.textContent = 'Loading wger exercises…';
@@ -336,15 +510,15 @@
         try {
             items = await loadCatalog();
         } catch (e) {
-            status.textContent = "Couldn't reach wger.de. You can still use your own link below.";
+            status.textContent = "Couldn't reach wger.de. Try Web videos, or use your own link below.";
             renderResults([]);
             return;
         }
-        if (query !== $('demoSearchInput').value) return;  // a newer search is running
+        if (query !== $('demoSearchInput').value || searchMode !== 'wger') return;  // a newer search is running
         const found = searchCatalog(query, items);
         status.textContent = !query.trim() ? 'Type an exercise name.'
             : found.length ? found.length + (found.length === MAX_RESULTS ? '+' : '') + ' with pictures or video'
-                : 'No matches. Try fewer or different words.';
+                : 'No matches. Try fewer or different words, or Web videos.';
         renderResults(found);
     }
 
@@ -357,8 +531,9 @@
         if (input.dataset.forName !== current) {
             input.value = current.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
             input.dataset.forName = current;
+            webResults = null;
         }
-        runDemoSearch();
+        setDemoSearchMode(searchMode);
     }
 
     function showDemoResults() {
@@ -373,6 +548,7 @@
         const d = demos[current];
         $('demoLinkInput').value = d && d.source === 'url' ? d.url : '';
         $('demoLinkInput').focus();
+        $('demoLinkInput').select();  // typing or pasting a new link replaces the old one
     }
 
     async function saveExerciseDemo(choice) {
@@ -399,7 +575,8 @@
     }
 
     function useDemoPreview() {
-        if (preview) saveExerciseDemo({source: 'wger', wger_id: preview.i, title: preview.n});
+        if (preview && preview.web) saveExerciseDemo({source: 'url', url: preview.url, title: preview.title});
+        else if (preview) saveExerciseDemo({source: 'wger', wger_id: preview.i, title: preview.n});
     }
 
     function saveDemoLink() {
@@ -459,6 +636,7 @@
     Object.assign(window, {
         openExerciseDemo: openExerciseDemo, closeExerciseDemo: closeExerciseDemo,
         openDemoPicker: openDemoPicker, showDemoResults: showDemoResults, runDemoSearch: runDemoSearch,
+        setDemoSearchMode: setDemoSearchMode,
         showDemoLinkForm: showDemoLinkForm, saveExerciseDemo: saveExerciseDemo, saveDemoLink: saveDemoLink,
         useDemoPreview: useDemoPreview, refreshExerciseDemoButtons: refreshExerciseDemoButtons,
         // for tests
