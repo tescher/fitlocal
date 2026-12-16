@@ -114,8 +114,12 @@ Tap 🎤, speak, and pause: your message sends when you stop talking (tap 🎤 a
 ### 9. Optional: Let the Coach Email You
 
 In the trainer chat you can ask "Send me a message about ..." and the coach emails it to your account's
-own address (one email per message, at most 10 a day; check-ins never send mail). It needs an SMTP
-server. Add these to `.env` and restart:
+own address (one email per message, at most 10 a day; check-ins never send mail).
+
+On a server with a `sendmail` program (Opalstack has one at `/usr/local/bin/sendmail`) this works with no
+setup: mail goes out from the server's default sender (`tescher@opal20.opalstack.com` on Opalstack).
+Set `SENDMAIL_PATH=off` to turn that off. To use an SMTP server instead (needed on Windows), add these to
+`.env` and restart; they take priority over sendmail:
 
 ```
 SMTP_HOST=smtp.us.opalstack.com
@@ -127,7 +131,7 @@ MAIL_FROM=FitLocal Coach <coach@your-domain.com>
 
 On Opalstack, create a mailbox under **Email → Add Mailbox** (its first password is in the dashboard's
 notice log). `MAIL_FROM` must be an address on a domain you've added to the Opalstack dashboard. Opalstack
-allows 750 messages a day for the whole account. With `SMTP_HOST` blank the coach says email isn't set up.
+allows 750 messages a day for the whole account. With neither SMTP nor sendmail, the coach says email isn't set up.
 
 ## User Accounts & Registration
 

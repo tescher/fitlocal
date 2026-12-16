@@ -1,17 +1,23 @@
-"""Outgoing email over SMTP, for the trainer chat's send_email tool.
+"""Outgoing email, for the trainer chat's send_email tool.
 
-Settings come from the environment (.env), read at send time:
+With no settings, mail goes through the server's own sendmail program when it
+has one (Opalstack does, at /usr/local/bin/sendmail), so nothing needs setting
+up there. SENDMAIL_PATH picks another program, or "off" turns this off.
+
+To use an SMTP server instead, set in .env (read at send time):
 SMTP_HOST, SMTP_PORT (587 = STARTTLS, 465 = SSL), SMTP_USER, SMTP_PASSWORD,
 and MAIL_FROM (defaults to SMTP_USER when that is an email address).
-On Opalstack: SMTP_HOST=smtp.us.opalstack.com, SMTP_USER is the mailbox
-name, and MAIL_FROM must be an address on a domain in the Opalstack dashboard.
+MAIL_FROM is optional with sendmail, which then uses the server's default.
 """
 import os
+import shutil
 import smtplib
 import ssl
+import subprocess
 from email.message import EmailMessage
 
 SMTP_TIMEOUT = 20  # seconds; the chat request waits for the send
+SENDMAIL_CANDIDATES = ("/usr/local/bin/sendmail", "/usr/sbin/sendmail", "/usr/lib/sendmail")
 
 
 class MailError(Exception):
@@ -34,21 +40,42 @@ def _settings():
     }
 
 
-def is_configured():
-    s = _settings()
+def find_sendmail():
+    """The server's sendmail program, or None."""
+    configured = os.environ.get("SENDMAIL_PATH", "").strip()
+    if configured.lower() == "off":
+        return None
+    if configured:
+        return configured if os.access(configured, os.X_OK) else None
+    for path in SENDMAIL_CANDIDATES:
+        if os.access(path, os.X_OK):
+            return path
+    return shutil.which("sendmail")
+
+
+def _use_smtp(s):
     return bool(s["host"] and s["sender"])
+
+
+def is_configured():
+    return _use_smtp(_settings()) or find_sendmail() is not None
 
 
 def send_mail(to, subject, body):
     """Send a plain-text email. Raises MailError on any failure."""
     s = _settings()
-    if not (s["host"] and s["sender"]):
-        raise MailError("Email isn't set up (SMTP_HOST and MAIL_FROM).")
     msg = EmailMessage()
-    msg["From"] = s["sender"]
+    if s["sender"]:
+        msg["From"] = s["sender"]
     msg["To"] = to
     msg["Subject"] = subject
     msg.set_content(body)
+    if not _use_smtp(s):
+        sendmail = find_sendmail()
+        if sendmail is None:
+            raise MailError("Email isn't set up: no SMTP_HOST/MAIL_FROM and no sendmail program.")
+        _send_with_sendmail(sendmail, msg)
+        return
     context = ssl.create_default_context()
     try:
         if s["port"] == 465:
@@ -63,3 +90,15 @@ def send_mail(to, subject, body):
             smtp.send_message(msg)
     except (smtplib.SMTPException, OSError) as e:
         raise MailError(str(e)) from e
+
+
+def _send_with_sendmail(path, msg):
+    """Hand the message to the local sendmail; -t reads the recipient from To."""
+    try:
+        result = subprocess.run([path, "-t", "-oi"], input=msg.as_bytes(),
+                                capture_output=True, timeout=SMTP_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise MailError(str(e)) from e
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or b"").decode(errors="replace").strip()[:300]
+        raise MailError(f"sendmail exited {result.returncode}: {detail}")

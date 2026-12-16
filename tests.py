@@ -5416,15 +5416,21 @@ def smtp(monkeypatch):
         yield smtp_class
 
 
+@pytest.fixture
+def no_mail(monkeypatch):
+    """No SMTP settings and no sendmail program."""
+    for key in _SMTP_ENV:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("SENDMAIL_PATH", "off")
+
+
 def _sent_messages(smtp_class):
     return [c.args[0] for c in smtp_class.connection.send_message.call_args_list]
 
 
 class TestMailer:
-    def test_not_configured_without_host_or_sender(self, monkeypatch):
+    def test_not_configured_without_smtp_or_sendmail(self, no_mail):
         import mailer
-        for key in _SMTP_ENV:
-            monkeypatch.delenv(key, raising=False)
         assert not mailer.is_configured()
         with pytest.raises(mailer.MailError):
             mailer.send_mail("a@example.com", "Hi", "Body")
@@ -5464,6 +5470,60 @@ class TestMailer:
         smtp.connection.send_message.side_effect = smtplib.SMTPException("relay denied")
         with pytest.raises(mailer.MailError):
             mailer.send_mail("tim@example.com", "Hi", "Body")
+
+    def _sendmail(self, monkeypatch, tmp_path):
+        for key in _SMTP_ENV:
+            monkeypatch.delenv(key, raising=False)
+        program = tmp_path / "sendmail"
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        monkeypatch.setenv("SENDMAIL_PATH", str(program))
+        return str(program)
+
+    def test_uses_the_servers_sendmail_without_settings(self, monkeypatch, tmp_path):
+        """Opalstack has /usr/local/bin/sendmail, so no mailbox has to be set up."""
+        import mailer
+        program = self._sendmail(monkeypatch, tmp_path)
+        assert mailer.is_configured()
+        with patch("mailer.subprocess.run") as run, patch("mailer.smtplib.SMTP") as smtp_class:
+            run.return_value = MagicMock(returncode=0, stdout=b"", stderr=b"")
+            mailer.send_mail("tim@example.com", "Squat notes", "Bar over mid-foot.")
+        smtp_class.assert_not_called()
+        args, kwargs = run.call_args
+        assert args[0] == [program, "-t", "-oi"]
+        raw = kwargs["input"].decode()
+        assert "To: tim@example.com" in raw
+        assert "Subject: Squat notes" in raw
+        assert "From:" not in raw  # the server's default sender
+        assert "mid-foot" in raw
+
+    def test_sendmail_uses_mail_from_when_set(self, monkeypatch, tmp_path):
+        import mailer
+        self._sendmail(monkeypatch, tmp_path)
+        monkeypatch.setenv("MAIL_FROM", "coach@example.org")
+        with patch("mailer.subprocess.run") as run:
+            run.return_value = MagicMock(returncode=0, stdout=b"", stderr=b"")
+            mailer.send_mail("tim@example.com", "Hi", "Body")
+        assert "From: coach@example.org" in run.call_args.kwargs["input"].decode()
+
+    def test_sendmail_failure_raises_mail_error(self, monkeypatch, tmp_path):
+        import mailer
+        self._sendmail(monkeypatch, tmp_path)
+        with patch("mailer.subprocess.run") as run:
+            run.return_value = MagicMock(returncode=75, stdout=b"", stderr=b"deferred")
+            with pytest.raises(mailer.MailError, match="deferred"):
+                mailer.send_mail("tim@example.com", "Hi", "Body")
+
+    def test_smtp_settings_win_over_sendmail(self, smtp, tmp_path, monkeypatch):
+        import mailer
+        program = tmp_path / "sendmail"
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        monkeypatch.setenv("SENDMAIL_PATH", str(program))
+        with patch("mailer.subprocess.run") as run:
+            mailer.send_mail("tim@example.com", "Hi", "Body")
+        run.assert_not_called()
+        smtp.connection.send_message.assert_called_once()
 
     def test_env_example_lists_mail_settings(self):
         text = open(os.path.join(os.path.dirname(__file__), ".env.example")).read()
@@ -5517,9 +5577,7 @@ class TestCoachEmailTool:
                 self._tools(profile, email_to=None).run("send_email", {"subject": "Hi", "body": "Body"})
         smtp.assert_not_called()
 
-    def test_refused_when_mail_is_not_set_up(self, application, profile, monkeypatch):
-        for key in _SMTP_ENV:
-            monkeypatch.delenv(key, raising=False)
+    def test_refused_when_mail_is_not_set_up(self, application, profile, no_mail):
         with application.app_context():
             with pytest.raises(ValueError, match="set up"):
                 self._tools(profile).run("send_email", {"subject": "Hi", "body": "Body"})
