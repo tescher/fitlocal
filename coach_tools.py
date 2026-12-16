@@ -1,15 +1,20 @@
-"""Read-only workout history lookups for the trainer chat (Claude tool use).
+"""Tools for the trainer chat (Claude tool use): read-only workout history
+lookups, and send_email.
 
-Each tool is a fixed ORM query filtered to one user's sessions, so the coach
+Each lookup is a fixed ORM query filtered to one user's sessions, so the coach
 can only read that user's own workout log: no SQL, no writes, no other tables.
+send_email mails only the user's own account address, only from the chat (not
+check-ins), at most one per message and EMAILS_PER_DAY a day.
 Results are small JSON documents with times converted to the browser's time
 zone (the DB stores naive UTC), since only the browser knows where the user is.
 """
 import json
-from datetime import date, datetime, timezone
+import logging
+from datetime import date, datetime, timedelta, timezone
 
 from ai import workout_timing
-from models import LoggedSet, PlannedWorkout, WorkoutSession
+import mailer
+from models import CoachEmail, LoggedSet, PlannedWorkout, WorkoutSession, db
 
 from zoneinfo import ZoneInfo
 
@@ -17,6 +22,12 @@ DEFAULT_LIMIT = 10
 MAX_LIMIT = 30
 _NOTES_MAX_CHARS = 300
 _NAME_MAX_CHARS = 100
+EMAILS_PER_DAY = 10
+EMAIL_SUBJECT_MAX_CHARS = 150
+EMAIL_BODY_MAX_CHARS = 8000
+EMAIL_FOOTER = "\n\n--\nSent by your FitLocal coach because you asked for it during a workout."
+
+logger = logging.getLogger(__name__)
 
 # Sent with every chat and check-in request, unchanged, so it stays in the
 # prompt cache. Numeric ranges are in the descriptions because strict tool
@@ -79,6 +90,25 @@ TOOL_DEFINITIONS = [
                 "limit": {"type": "integer", "description": f"How many sessions, 1-{MAX_LIMIT}. Default {DEFAULT_LIMIT}."},
             },
             "required": ["exercise_name"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "send_email",
+        "description": (
+            "Email the athlete at their own account address. Use it only when they ask you to email or "
+            "message them something (e.g. \"send me a message about today's squat cues\"), never on your own. "
+            "Write a plain-text email that makes sense read later: a short subject and the full body. "
+            "One email per message they send."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "subject": {"type": "string", "description": f"Subject line, under {EMAIL_SUBJECT_MAX_CHARS} characters."},
+                "body": {"type": "string", "description": "Plain-text body, no markdown."},
+            },
+            "required": ["subject", "body"],
             "additionalProperties": False,
         },
     },
@@ -145,14 +175,20 @@ def format_set(s):
 
 
 class HistoryTools:
-    """The history tools for one user. Pass to ai.chat_with_trainer(history=...)."""
+    """The trainer's tools for one user. Pass to ai.chat_with_trainer(history=...).
+
+    email_to is the account's address (None: no address, so no email);
+    can_email is True only for a chat message, which the user asked for."""
 
     definitions = TOOL_DEFINITIONS
 
-    def __init__(self, user_id, time_zone=None, exclude_chat_key=None):
+    def __init__(self, user_id, time_zone=None, exclude_chat_key=None, email_to=None, can_email=False):
         self.user_id = user_id
         self.tz, self.tz_name = resolve_time_zone(time_zone)
         self.exclude_chat_key = exclude_chat_key
+        self.email_to = email_to
+        self.can_email = can_email
+        self.emails_sent = 0
 
     def run(self, name, tool_input):
         """Run a tool and return its JSON result. Raises ValueError for bad input,
@@ -161,6 +197,7 @@ class HistoryTools:
             "list_past_workouts": self.list_past_workouts,
             "get_workout_details": self.get_workout_details,
             "get_exercise_history": self.get_exercise_history,
+            "send_email": self.send_email,
         }.get(name)
         if handler is None:
             raise ValueError(f"Unknown tool {name!r}.")
@@ -301,6 +338,37 @@ class HistoryTools:
             })
             sessions.append(item)
         return {"sessions": sessions, "more_available": len(rows) > limit}
+
+
+    # -- email -------------------------------------------------------------
+
+    def send_email(self, tool_input):
+        if not self.can_email:
+            raise ValueError("Email only goes out when they ask for it in the chat. Don't send one now.")
+        if self.emails_sent:
+            raise ValueError("You already sent an email for this message. Don't send another.")
+        if not self.email_to:
+            raise ValueError("Their account has no email address to send to. Tell them it can't be sent.")
+        if not mailer.is_configured():
+            raise ValueError("Email isn't set up on this FitLocal server yet. Tell them it can't be sent.")
+        subject = " ".join(str(tool_input.get("subject") or "").split())[:EMAIL_SUBJECT_MAX_CHARS]
+        body = str(tool_input.get("body") or "").strip()[:EMAIL_BODY_MAX_CHARS]
+        if not subject or not body:
+            raise ValueError("Give the email a subject and a body.")
+        since = datetime.now(timezone.utc) - timedelta(days=1)
+        if CoachEmail.query.filter(CoachEmail.user_id == self.user_id,
+                                   CoachEmail.sent_at >= since).count() >= EMAILS_PER_DAY:
+            raise ValueError(f"They've hit the limit of {EMAILS_PER_DAY} coach emails a day. Tell them to try tomorrow.")
+        try:
+            mailer.send_mail(self.email_to, subject, body + EMAIL_FOOTER)
+        except mailer.MailError:
+            logger.exception("Coach email to user %s failed", self.user_id)
+            raise ValueError("The email didn't go through (the mail server refused it). Tell them it wasn't sent.")
+        self.emails_sent += 1
+        db.session.add(CoachEmail(user_id=self.user_id, chat_key=self.exclude_chat_key,
+                                  to_address=self.email_to, subject=subject))
+        db.session.commit()
+        return {"sent": True, "to": self.email_to, "subject": subject}
 
 
 def _matches(name, text):

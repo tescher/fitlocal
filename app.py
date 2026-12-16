@@ -45,7 +45,7 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 from models import (  # noqa: E402
     db, Account, UserProfile, WorkoutPlan, PlannedWorkout, PlannedExercise,
     WorkoutSession, LoggedSet, AIReview, FitnessTest, TrainingPhase, ExerciseLibrary,
-    NextWorkoutNote, TrainerChatMessage, AIUsage, AIJob, ExerciseDemo, calculate_age,
+    NextWorkoutNote, TrainerChatMessage, AIUsage, AIJob, ExerciseDemo, CoachEmail, calculate_age,
 )
 from extensions import login_manager, bcrypt, csrf, limiter, oauth_client  # noqa: E402
 from exercise_names import exercise_family  # noqa: E402
@@ -3764,7 +3764,7 @@ def api_workout_chat():
         reply = ai.chat_with_trainer(
             profile, build_trainer_context(profile, planned_workout, _requested_phase(data)), api_messages,
             on_usage=record_ai_usage(profile.id, "chat", chat_key),
-            history=_history_tools(profile, chat_key, data))
+            history=_history_tools(profile, chat_key, data, can_email=True))
     except ai.AIRefusalError as e:
         return jsonify({"error": str(e), "usage": _chat_usage_summary(profile, chat_key)}), 502
     except Exception:
@@ -3781,12 +3781,17 @@ def api_workout_chat():
     return jsonify({"reply": reply, "usage": _chat_usage_summary(profile, chat_key)})
 
 
-def _history_tools(profile, chat_key, data):
+def _history_tools(profile, chat_key, data, can_email=False):
     """The trainer's read-only lookups into this user's workout log, with times in
-    the browser's time zone. The workout in progress (a resumed session shares
-    its chat_key) is left out, so "my last workout" means a previous one."""
+    the browser's time zone, plus send_email. The workout in progress (a resumed
+    session shares its chat_key) is left out, so "my last workout" means a
+    previous one. Only the chat passes can_email: a check-in is never asked for,
+    so it may not send mail. Mail goes only to the account's own address."""
     from coach_tools import HistoryTools
-    return HistoryTools(profile.id, time_zone=data.get("time_zone"), exclude_chat_key=chat_key)
+    account = profile.account
+    email_to = account.email if account is not None and account.email_claimed else None
+    return HistoryTools(profile.id, time_zone=data.get("time_zone"), exclude_chat_key=chat_key,
+                        email_to=email_to, can_email=can_email)
 
 
 def _requested_phase(data):

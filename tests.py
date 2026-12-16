@@ -3066,9 +3066,9 @@ class TestCoachHistoryTools:
         with application.app_context():
             return json.loads(tools.run(name, tool_input))
 
-    def test_definitions_are_strict_read_only_lookups(self, application, profile):
+    def test_definitions_are_strict_lookups_plus_email(self, application, profile):
         names = {d["name"] for d in self._tools(profile).definitions}
-        assert names == {"list_past_workouts", "get_workout_details", "get_exercise_history"}
+        assert names == {"list_past_workouts", "get_workout_details", "get_exercise_history", "send_email"}
         for d in self._tools(profile).definitions:
             assert d["strict"] is True
             assert d["input_schema"]["additionalProperties"] is False
@@ -5417,6 +5417,293 @@ class TestExerciseDemoYouTube:
         assert "frame-src https://www.youtube-nocookie.com" in csp
         assert "frame-ancestors 'none'" in csp
 
+
+# ---------------------------------------------------------------------------
+# Coach emails: "Send me a message about ..." in the trainer chat
+# ---------------------------------------------------------------------------
+
+_SMTP_ENV = {"SMTP_HOST": "smtp.us.opalstack.com", "SMTP_PORT": "587", "SMTP_USER": "fitlocal",
+             "SMTP_PASSWORD": "secret", "MAIL_FROM": "FitLocal Coach <coach@example.org>"}
+
+
+@pytest.fixture
+def smtp(monkeypatch):
+    """Mail settings in the environment and a mock smtplib.SMTP; yields the open connection."""
+    for key, value in _SMTP_ENV.items():
+        monkeypatch.setenv(key, value)
+    with patch("mailer.smtplib.SMTP") as smtp_class:
+        smtp_class.connection = smtp_class.return_value.__enter__.return_value
+        yield smtp_class
+
+
+@pytest.fixture
+def no_mail(monkeypatch):
+    """No SMTP settings and no sendmail program."""
+    for key in _SMTP_ENV:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("SENDMAIL_PATH", "off")
+
+
+def _sent_messages(smtp_class):
+    return [c.args[0] for c in smtp_class.connection.send_message.call_args_list]
+
+
+class TestMailer:
+    def test_not_configured_without_smtp_or_sendmail(self, no_mail):
+        import mailer
+        assert not mailer.is_configured()
+        with pytest.raises(mailer.MailError):
+            mailer.send_mail("a@example.com", "Hi", "Body")
+
+    def test_sends_with_starttls_and_login(self, smtp):
+        import mailer
+        assert mailer.is_configured()
+        mailer.send_mail("tim@example.com", "Squat notes", "Keep the bar over mid-foot.")
+        smtp.assert_called_once_with("smtp.us.opalstack.com", 587, timeout=mailer.SMTP_TIMEOUT)
+        smtp.connection.starttls.assert_called_once()
+        smtp.connection.login.assert_called_once_with("fitlocal", "secret")
+        (msg,) = _sent_messages(smtp)
+        assert msg["To"] == "tim@example.com"
+        assert msg["From"] == "FitLocal Coach <coach@example.org>"
+        assert msg["Subject"] == "Squat notes"
+        assert "mid-foot" in msg.get_content()
+
+    def test_port_465_uses_ssl(self, smtp, monkeypatch):
+        import mailer
+        monkeypatch.setenv("SMTP_PORT", "465")
+        with patch("mailer.smtplib.SMTP_SSL") as ssl_class:
+            mailer.send_mail("tim@example.com", "Hi", "Body")
+        ssl_class.assert_called_once()
+        ssl_class.return_value.__enter__.return_value.send_message.assert_called_once()
+        smtp.assert_not_called()
+
+    def test_sender_defaults_to_smtp_user_when_it_is_an_address(self, smtp, monkeypatch):
+        import mailer
+        monkeypatch.delenv("MAIL_FROM")
+        monkeypatch.setenv("SMTP_USER", "coach@example.org")
+        mailer.send_mail("tim@example.com", "Hi", "Body")
+        assert _sent_messages(smtp)[0]["From"] == "coach@example.org"
+
+    def test_smtp_failure_raises_mail_error(self, smtp):
+        import smtplib
+        import mailer
+        smtp.connection.send_message.side_effect = smtplib.SMTPException("relay denied")
+        with pytest.raises(mailer.MailError):
+            mailer.send_mail("tim@example.com", "Hi", "Body")
+
+    def _sendmail(self, monkeypatch, tmp_path):
+        for key in _SMTP_ENV:
+            monkeypatch.delenv(key, raising=False)
+        program = tmp_path / "sendmail"
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        monkeypatch.setenv("SENDMAIL_PATH", str(program))
+        return str(program)
+
+    def test_uses_the_servers_sendmail_without_settings(self, monkeypatch, tmp_path):
+        """Opalstack has /usr/local/bin/sendmail, so no mailbox has to be set up."""
+        import mailer
+        program = self._sendmail(monkeypatch, tmp_path)
+        assert mailer.is_configured()
+        with patch("mailer.subprocess.run") as run, patch("mailer.smtplib.SMTP") as smtp_class:
+            run.return_value = MagicMock(returncode=0, stdout=b"", stderr=b"")
+            mailer.send_mail("tim@example.com", "Squat notes", "Bar over mid-foot.")
+        smtp_class.assert_not_called()
+        args, kwargs = run.call_args
+        assert args[0] == [program, "-t", "-oi"]
+        raw = kwargs["input"].decode()
+        assert "To: tim@example.com" in raw
+        assert "Subject: Squat notes" in raw
+        assert "From:" not in raw  # the server's default sender
+        assert "mid-foot" in raw
+
+    def test_sendmail_uses_mail_from_when_set(self, monkeypatch, tmp_path):
+        import mailer
+        self._sendmail(monkeypatch, tmp_path)
+        monkeypatch.setenv("MAIL_FROM", "coach@example.org")
+        with patch("mailer.subprocess.run") as run:
+            run.return_value = MagicMock(returncode=0, stdout=b"", stderr=b"")
+            mailer.send_mail("tim@example.com", "Hi", "Body")
+        assert "From: coach@example.org" in run.call_args.kwargs["input"].decode()
+
+    def test_sendmail_failure_raises_mail_error(self, monkeypatch, tmp_path):
+        import mailer
+        self._sendmail(monkeypatch, tmp_path)
+        with patch("mailer.subprocess.run") as run:
+            run.return_value = MagicMock(returncode=75, stdout=b"", stderr=b"deferred")
+            with pytest.raises(mailer.MailError, match="deferred"):
+                mailer.send_mail("tim@example.com", "Hi", "Body")
+
+    def test_smtp_settings_win_over_sendmail(self, smtp, tmp_path, monkeypatch):
+        import mailer
+        program = tmp_path / "sendmail"
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        monkeypatch.setenv("SENDMAIL_PATH", str(program))
+        with patch("mailer.subprocess.run") as run:
+            mailer.send_mail("tim@example.com", "Hi", "Body")
+        run.assert_not_called()
+        smtp.connection.send_message.assert_called_once()
+
+    def test_env_example_lists_mail_settings(self):
+        text = open(os.path.join(os.path.dirname(__file__), ".env.example")).read()
+        for key in ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM"):
+            assert key in text
+
+
+class TestCoachEmailTool:
+    def _tools(self, profile_id, **kwargs):
+        import coach_tools
+        kwargs.setdefault("email_to", "test@example.com")
+        kwargs.setdefault("can_email", True)
+        return coach_tools.HistoryTools(profile_id, time_zone="America/Chicago",
+                                        exclude_chat_key=CHAT_KEY, **kwargs)
+
+    def _send(self, application, tools, subject="Bench plan", body="Add 5 lbs next week."):
+        with application.app_context():
+            return json.loads(tools.run("send_email", {"subject": subject, "body": body}))
+
+    def test_definition_is_strict_with_subject_and_body(self):
+        import coach_tools
+        (d,) = [d for d in coach_tools.TOOL_DEFINITIONS if d["name"] == "send_email"]
+        assert d["strict"] is True
+        assert d["input_schema"]["required"] == ["subject", "body"]
+        assert d["input_schema"]["additionalProperties"] is False
+        assert "ask" in d["description"].lower()
+
+    def test_sends_to_the_account_address_and_records_it(self, application, profile, smtp):
+        result = self._send(application, self._tools(profile))
+        assert result["sent"] is True
+        assert result["to"] == "test@example.com"
+        (msg,) = _sent_messages(smtp)
+        assert msg["To"] == "test@example.com"
+        assert msg["Subject"] == "Bench plan"
+        assert "Add 5 lbs next week." in msg.get_content()
+        assert "FitLocal" in msg.get_content()  # footer says where it came from
+        with application.app_context():
+            (row,) = flask_app.CoachEmail.query.all()
+            assert (row.user_id, row.chat_key, row.to_address, row.subject) == (
+                profile, CHAT_KEY, "test@example.com", "Bench plan")
+
+    def test_refused_in_checkins(self, application, profile, smtp):
+        with application.app_context():
+            with pytest.raises(ValueError, match="ask"):
+                self._tools(profile, can_email=False).run("send_email", {"subject": "Hi", "body": "Body"})
+        smtp.assert_not_called()
+
+    def test_refused_without_an_address(self, application, profile, smtp):
+        with application.app_context():
+            with pytest.raises(ValueError, match="email address"):
+                self._tools(profile, email_to=None).run("send_email", {"subject": "Hi", "body": "Body"})
+        smtp.assert_not_called()
+
+    def test_refused_when_mail_is_not_set_up(self, application, profile, no_mail):
+        with application.app_context():
+            with pytest.raises(ValueError, match="set up"):
+                self._tools(profile).run("send_email", {"subject": "Hi", "body": "Body"})
+
+    def test_needs_a_subject_and_body(self, application, profile, smtp):
+        with application.app_context():
+            with pytest.raises(ValueError):
+                self._tools(profile).run("send_email", {"subject": " ", "body": "Body"})
+            with pytest.raises(ValueError):
+                self._tools(profile).run("send_email", {"subject": "Hi", "body": ""})
+        smtp.assert_not_called()
+
+    def test_one_email_per_message(self, application, profile, smtp):
+        tools = self._tools(profile)
+        self._send(application, tools)
+        with application.app_context():
+            with pytest.raises(ValueError, match="already"):
+                tools.run("send_email", {"subject": "Again", "body": "Body"})
+        assert len(_sent_messages(smtp)) == 1
+
+    def test_daily_limit(self, application, profile, smtp):
+        import coach_tools
+        for _ in range(coach_tools.EMAILS_PER_DAY):
+            self._send(application, self._tools(profile))
+        with application.app_context():
+            with pytest.raises(ValueError, match="limit"):
+                self._tools(profile).run("send_email", {"subject": "Hi", "body": "Body"})
+        assert len(_sent_messages(smtp)) == coach_tools.EMAILS_PER_DAY
+
+    def test_mail_server_failure_is_a_tool_error(self, application, profile, smtp):
+        import smtplib
+        smtp.connection.send_message.side_effect = smtplib.SMTPException("relay denied")
+        with application.app_context():
+            with pytest.raises(ValueError, match="didn't go through"):
+                self._tools(profile).run("send_email", {"subject": "Hi", "body": "Body"})
+            assert flask_app.CoachEmail.query.count() == 0
+
+    def test_long_subject_and_body_are_cut(self, application, profile, smtp):
+        import coach_tools
+        self._send(application, self._tools(profile), subject="S" * 500, body="B" * 50000)
+        (msg,) = _sent_messages(smtp)
+        assert len(msg["Subject"]) <= coach_tools.EMAIL_SUBJECT_MAX_CHARS
+        assert msg.get_content().count("B") <= coach_tools.EMAIL_BODY_MAX_CHARS
+
+    def test_system_prompt_mentions_email(self, application, profile, upper_body):
+        import ai
+        with application.app_context():
+            p = UserProfile.query.get(profile)
+            text = ai._trainer_system_prompt(p, flask_app.build_trainer_context(
+                p, PlannedWorkout.query.get(upper_body)))
+        assert "send_email" in text
+        assert "only when they ask" in text.lower()
+
+
+class TestCoachEmailRoutes:
+    def test_chat_sends_an_email_when_asked(self, client, application, profile, upper_body, smtp):
+        mock_client = _mock_sequence_client(
+            _tool_use_message(("toolu_1", "send_email",
+                               {"subject": "Shoulder warm-up", "body": "Band pull-aparts, 2 x 15."})),
+            _mock_ai_message("Sent it to your inbox.", model="claude-sonnet-5-5"),
+        )
+        with patch("ai.get_client", return_value=mock_client):
+            r = client.post("/api/workout/chat", json={
+                "chat_key": CHAT_KEY, "planned_workout_id": upper_body, "time_zone": "America/Chicago",
+                "message": "Send me a message about that shoulder warm-up", "snapshot": _SNAPSHOT,
+            })
+        assert r.get_json()["reply"] == "Sent it to your inbox."
+        (result,) = _tool_results(_ai_call_kwargs(mock_client))
+        assert "is_error" not in result
+        (msg,) = _sent_messages(smtp)
+        assert msg["To"] == "test@example.com"
+        assert msg["Subject"] == "Shoulder warm-up"
+
+    def test_checkin_cannot_send_email(self, client, application, profile, upper_body, smtp):
+        import coach_tools
+        mock_client = _mock_sequence_client(
+            _tool_use_message(("toolu_1", "send_email", {"subject": "Hi", "body": "Unasked"})),
+            _mock_ai_message("Nice set.", model="claude-sonnet-5-5"),
+        )
+        with patch("ai.get_client", return_value=mock_client):
+            r = client.post("/api/workout/checkin", json={
+                "chat_key": CHAT_KEY, "planned_workout_id": upper_body, "time_zone": "America/Chicago",
+                "snapshot": _SNAPSHOT, "event": _set_event(135, 10, flags=("first_set",)),
+            })
+        assert r.get_json().get("message") == "Nice set."
+        (result,) = _tool_results(_ai_call_kwargs(mock_client))
+        assert result["is_error"] is True
+        smtp.assert_not_called()
+        assert _ai_call_kwargs(mock_client)["tools"] == coach_tools.TOOL_DEFINITIONS
+
+    def test_unclaimed_account_has_no_address(self, application, profile, upper_body):
+        with application.app_context():
+            p = UserProfile.query.get(profile)
+            p.account.email_claimed = False
+            db.session.commit()
+            tools = flask_app._history_tools(p, CHAT_KEY, {}, can_email=True)
+            assert tools.email_to is None
+
+    def test_delete_account_deletes_coach_emails(self, client, application, profile, smtp):
+        with application.app_context():
+            db.session.add(flask_app.CoachEmail(user_id=profile, chat_key=CHAT_KEY,
+                                                to_address="test@example.com", subject="Hi"))
+            db.session.commit()
+        client.post("/settings/delete-account", data={"confirm_email": "test@example.com"})
+        with application.app_context():
+            assert flask_app.CoachEmail.query.count() == 0
 
 class TestExerciseDemoVimeo:
     def _save(self, client, url, name="Dead Bug"):
