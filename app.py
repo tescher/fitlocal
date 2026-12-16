@@ -426,10 +426,15 @@ TRANSITION_REST_SECONDS = 15  # warm-up, cool-down and superset changeovers
 _REST_UNIT = r"(s|secs?|seconds?|mins?|minutes?)\b"
 _REST_AMOUNT = r"(?:\d+\s*(?:-|to|–)\s*)?(\d+)"  # a range like "30-45" uses its upper end
 # "Rest 45 s", "Rest: 45 s", "rest ~45s", "Rest 30-45 s", "Rest 1:30" ...
-_REST_DURATION = (r"\brest\s*:?\s*(?:for\s+|of\s+|about\s+|~\s*)?"
-                  r"(?:(\d+):(\d{2})|" + _REST_AMOUNT + r"\s*" + _REST_UNIT + r")")
-# ... and "45 s rest", "45-second rest", "45 sec of rest".
-_DURATION_REST = _REST_AMOUNT + r"\s*-?\s*" + _REST_UNIT + r"\s*(?:of\s+)?rest\b"
+# "Recover 45 s", and "Pause 30 s between sides" (a pause without "between"
+# is a tempo pause inside a rep, not a rest).
+_REST_DURATION = (r"\b(?:rest|recover(?:y)?|pause(?=[^.;]*\bbetween\b))\s*:?\s*"
+                  r"(?:for\s+|of\s+|about\s+|~\s*)?"
+                  r"(?:(\d*):(\d{2})|" + _REST_AMOUNT + r"\s*" + _REST_UNIT + r")")
+# ... and "45 s rest", "45-second rest", "45 sec of rest", "30 s break",
+# "30 s between rounds".
+_DURATION_REST = (_REST_AMOUNT + r"\s*-?\s*" + _REST_UNIT
+                  + r"\s*(?:(?:of\s+)?(?:rest|recovery|break)\b|between\b)")
 _PAIR_REST = re.compile(r"^\s*after\s+(?:the\s+|each\s+)?(?:pair|both|completing|superset|round)", re.I)
 _SUPERSET_LABEL = re.compile(r"^\s*([A-Z])(\d)\b")
 
@@ -446,8 +451,8 @@ def rest_from_text(text):
             continue
         m = re.search(_REST_DURATION, sentence, re.I)
         if m:
-            if m.group(1):
-                seconds = int(m.group(1)) * 60 + int(m.group(2))
+            if m.group(2):
+                seconds = int(m.group(1) or 0) * 60 + int(m.group(2))
             else:
                 seconds = int(m.group(3)) * (60 if m.group(4).lower().startswith("m") else 1)
         else:
@@ -466,7 +471,8 @@ def planned_rests(exercises):
     {name: {"rest", "group", "round", "final"}}.
 
     - "rest": the clock of an exercise that is not in a superset. Warm-up and
-      cool-down: a 15 s transition unless the notes give a rest. Main: the
+      cool-down: the rest in the notes, else their rest_seconds, else a 15 s
+      transition. Main: the
       planned rest_seconds (90 s when none).
     - "group": the superset letter shared by a pair written in the plan's notes
       (A1/A2, B1/B2, ...; or an unlabelled "go straight into" with the next
@@ -500,7 +506,8 @@ def planned_rests(exercises):
     for e in exercises:
         text = texts[e.exercise_name]
         if e.exercise_type in ("warmup", "cooldown"):
-            rest = text[0] if text else TRANSITION_REST_SECONDS
+            # Tim, 2026-12-15: the page shows "Rest: 30s", so the clock uses it.
+            rest = text[0] if text else int(e.rest_seconds or 0) or TRANSITION_REST_SECONDS
         else:
             rest = int(e.rest_seconds or 0) or REST_FALLBACK_SECONDS
         rests[e.exercise_name] = {"rest": rest, "group": None,
