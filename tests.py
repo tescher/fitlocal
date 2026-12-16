@@ -3662,6 +3662,16 @@ class TestRestTransitions:
         ("Rest 30-45 s between rounds.", (45, False)),
         ("Rest 30 to 45 seconds.", (45, False)),
         ("2 rounds, 45 sec rest.", (45, False)),
+        # Tim, 2026-12-15: a warm-up with a 30 s rest still got 15 s.
+        ("30 s between rounds.", (30, False)),
+        ("30 seconds between exercises.", (30, False)),
+        ("Circuit x2, 30 sec between circuits.", (30, False)),
+        ("Pause 30 s between sides.", (30, False)),
+        ("Recover 30 seconds between rounds.", (30, False)),
+        ("30 s break between rounds.", (30, False)),
+        ("Rest :30 between rounds.", (30, False)),
+        ("Pause 2 s at the bottom.", None),       # a tempo pause, not a rest
+        ("Hold 30 s each side.", None),
         ("Peak: hit failure, rest 15 sec, continue to failure.", None),
         ("Hold 45 s, then rest.", None),
         ("This is a rest-pause set.", None),
@@ -3679,8 +3689,18 @@ class TestRestTransitions:
         rests = self._rests([_pe("Glide", "warmup", 0), _pe("Walks", "warmup", 30),
                              _pe("Stretch", "cooldown", None)])
         assert rests["Glide"]["rest"] == 15
-        assert rests["Walks"]["rest"] == 15     # rest_seconds is not "the description"
         assert rests["Stretch"]["rest"] == 15
+
+    def test_warmup_planned_rest_counts(self):
+        # Tim, 2026-12-15: the page showed "Rest: 30s" on a warm-up and the
+        # clock gave 15 s. A warm-up or cool-down's own rest_seconds is used.
+        rests = self._rests([_pe("Walks", "warmup", 30), _pe("Stretch", "cooldown", 45)])
+        assert rests["Walks"]["rest"] == 30
+        assert rests["Stretch"]["rest"] == 45
+
+    def test_warmup_notes_rest_beats_planned_rest(self):
+        rests = self._rests([_pe("Walks", "warmup", 60, "Rest 30 s between rounds.")])
+        assert rests["Walks"]["rest"] == 30
 
     def test_warmup_rest_in_the_notes_wins(self):
         rests = self._rests([_pe("Walks", "warmup", 0, "Rest 30 s between rounds.")])
