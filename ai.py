@@ -398,10 +398,37 @@ def workout_timing(sets, elapsed=None):
     return sections, rests
 
 
-def format_live_snapshot(snapshot):
+def _superset_next_lines(exercises, supersets):
+    """"Superset in progress" lines for the status block: which set of a plan
+    superset comes next (A1, B1, A2, B2, ...), so the trainer doesn't send them
+    back for A's second set before B's first. Only supersets with a set logged
+    and a set left."""
+    by_name = {str(ex.get("name") or ""): ex["_sets"] for ex in exercises}
+    lines = []
+    for group in supersets or []:
+        members = [n for n in group.get("exercises", []) if n in by_name]
+        if len(members) < 2:
+            continue
+        logged = {n: sum(1 for s in by_name[n] if _format_logged_set(s) != "not logged yet")
+                  for n in members}
+        if not any(logged.values()):
+            continue
+        rounds = max(len(by_name[n]) for n in members)
+        nxt = next(((n, r) for r in range(1, rounds + 1) for n in members
+                    if r <= len(by_name[n]) and logged[n] < r), None)
+        if nxt is None:
+            continue
+        order = ", then ".join(members)
+        lines.append(f"Superset in progress ({order}, one set of each per round): "
+                     f"next is {nxt[0][:100]} set {nxt[1]}.")
+    return lines
+
+
+def format_live_snapshot(snapshot, supersets=None):
     """Text summary of the workout page's current state, sent ahead of each
     user chat message. The snapshot comes from the browser, so every field is
-    treated as untrusted: unknown keys are ignored and sizes are capped."""
+    treated as untrusted: unknown keys are ignored and sizes are capped.
+    supersets (app.plan_supersets()) adds which set of a superset is next."""
     if not isinstance(snapshot, dict):
         snapshot = {}
     header = "[Live workout status"
@@ -446,6 +473,7 @@ def format_live_snapshot(snapshot):
         if name:
             label = f"{name} (added during this workout)" if ex.get("added") is True else name
             lines.append(f"{label}: " + ("; ".join(set_texts) or "no sets"))
+    lines.extend(_superset_next_lines(exercises, supersets))
     return "\n".join(lines)
 
 
@@ -486,6 +514,22 @@ def _trainer_system_prompt(profile, workout_context):
             line += f". Recent sessions: {ex['recent']}"
         exercise_lines.append(line)
 
+    superset_text = ""
+    supersets = workout_context.get("supersets") or []
+    if supersets:
+        pairs = []
+        for group in supersets:
+            names = group["exercises"]
+            pairs.append(f"- {' + '.join(names)}: {names[0]} set 1, then {names[1]} set 1"
+                         + (", and so on" if len(names) > 2 else "")
+                         + f" (about 15 s between them), then rest {group['rest']} s"
+                         + f" before {names[0]} set 2; {group['sets']} rounds.")
+        superset_text = ("\nSupersets (from the exercise notes; the plan's order, so follow it):\n"
+                         + "\n".join(pairs)
+                         + "\nIn a superset, after a set of one exercise the next set is the partner's, "
+                         "not another set of the same exercise. Never tell them to do a second set "
+                         "of an exercise before its partner's set of that round; the status block "
+                         "says which set is next.\n")
     review = workout_context.get("review_suggestions") or "None yet."
     phase_text = _phase_prompt(workout_context.get("phase"))
     style = COACH_STYLES.get(getattr(profile, "trainer_style", None), COACH_STYLES[DEFAULT_COACH_STYLE])
@@ -496,6 +540,7 @@ def _trainer_system_prompt(profile, workout_context):
 How to reply:
 - Keep it short: one to three sentences, since they are reading between sets. Use a short list only when they ask for steps.
 - Be specific. Use the numbers they have logged today and their recent sessions, not generic advice.
+- The exercise notes are part of the plan: follow what they say (supersets, order, tempo, pauses) when you tell them what to do next.
 - Be encouraging and practical, like a good in-person trainer. When something needs adjusting (weight, reps, rest, form, or swapping an exercise), give one clear next step.
 - If they describe pain beyond normal muscle effort (sharp or joint pain, chest pain, dizziness, numbness), tell them to stop that exercise rather than push through, and to get it checked if it persists.
 - Plain text only: no markdown headings, tables, or emojis.
@@ -505,7 +550,7 @@ Athlete: Age {profile.current_age}, Sex {profile.sex}, Fitness level {profile.fi
 Plan: {workout_context.get('plan_name') or 'Unknown'}. Today's workout: {workout_context.get('workout_name') or 'Unknown'}.
 {phase_text}Planned exercises:
 {chr(10).join(exercise_lines) or '- None listed'}
-
+{superset_text}
 Latest progress review suggestions: {review}
 
 Each of their messages starts with a [Live workout status] block showing what they have logged so far today. Use it, but don't read it back to them.

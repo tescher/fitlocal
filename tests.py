@@ -4896,8 +4896,17 @@ class TestSuggestSets:
         assert [(v["weight"], v["reps"]) for v in s.values()] == [(135, 10)] * 3
 
     def test_one_more_rep_inside_the_range(self):
-        s = self._suggest(_last((135, 10, 8), (135, 9, 8), (135, 8, 9.5)))
+        s = self._suggest(_last((135, 10, 7.5), (135, 9, 7.5), (135, 8, 9.5)))
         assert [(v["weight"], v["reps"]) for v in s.values()] == [(135, 10), (135, 10), (135, 8)]
+
+    def test_rpe_8_keeps_the_reps(self):
+        # Tim, 2026-12-18: reps went up on a set logged at RPE 8.
+        s = self._suggest(_last((135, 9, 8), (135, 8, 8), (135, 8, 7)))
+        assert [v["reps"] for v in s.values()] == [9, 8, 9]
+
+    def test_rep_threshold_follows_the_profile_rule(self):
+        s = self._suggest(_last((135, 9, 8.5), (135, 9, 9)), sets=2, max_rpe=8)
+        assert [v["reps"] for v in s.values()] == [10, 9]
 
     def test_missing_rpe_counts_as_easy(self):
         s = self._suggest(_last((135, 10, None), (135, 10, None), (135, 10, None)))
@@ -5861,3 +5870,64 @@ class TestExerciseDemoWebSearch:
         html = client.get("/workout/today").get_data(as_text=True)
         assert 'id="demoTabWger"' in html and 'id="demoTabWeb"' in html
         assert 'id="demoSearchBtn"' in html
+
+
+class TestCoachSupersets:
+    """The trainer follows the plan's supersets (Tim, 2026-12-18: the coach told
+    him to do a second set when the notes said to superset with the next exercise)."""
+
+    EXERCISES = [
+        _pe("Squat", "main", 120),
+        _pe("Step-Down", "main", 0, "C1, go straight into C2."),
+        _pe("Leg Extension", "main", 75, "C2, superset with C1."),
+    ]
+    SUPERSETS = [{"exercises": ["Step-Down", "Leg Extension"], "sets": 2, "rest": 75}]
+
+    def _snapshot(self, step_down, leg_extension):
+        row = lambda done: ({"weight": "", "reps": "10", "rpe": "", "notes": ""} if done
+                            else {"weight": "", "reps": "", "rpe": "", "notes": ""})
+        return {"exercises": [
+            {"name": "Step-Down", "section": "main", "sets": [row(d) for d in step_down]},
+            {"name": "Leg Extension", "section": "main", "sets": [row(d) for d in leg_extension]},
+        ]}
+
+    def test_plan_supersets_pairs_in_order_with_the_plan_rest(self):
+        assert flask_app.plan_supersets(self.EXERCISES) == self.SUPERSETS
+
+    def test_status_says_the_partner_is_next(self):
+        import ai
+        text = ai.format_live_snapshot(self._snapshot([True, False], [False, False]), self.SUPERSETS)
+        assert "next is Leg Extension set 1" in text
+        text = ai.format_live_snapshot(self._snapshot([True, False], [True, False]), self.SUPERSETS)
+        assert "next is Step-Down set 2" in text
+
+    def test_status_is_quiet_before_and_after_the_superset(self):
+        import ai
+        for snap in (self._snapshot([False, False], [False, False]),
+                     self._snapshot([True, True], [True, True])):
+            assert "Superset in progress" not in ai.format_live_snapshot(snap, self.SUPERSETS)
+        assert "Superset" not in ai.format_live_snapshot(self._snapshot([True, False], [False, False]))
+
+    def test_system_prompt_spells_out_the_order(self, application, profile):
+        import ai
+        ctx = {"exercises": [], "supersets": self.SUPERSETS}
+        with application.app_context():
+            text = ai._trainer_system_prompt(UserProfile.query.get(profile), ctx)
+        assert "Step-Down set 1, then Leg Extension set 1" in text
+        assert "rest 75 s before Step-Down set 2" in text
+        assert "not another set of the same exercise" in text
+        assert "follow what they say (supersets" in text
+
+    def test_moving_to_the_partner_is_not_skipping_sets(self, application, profile):
+        level = flask_app.CHECKIN_LEVELS["normal"]
+        event = dict(_set_event(None, 10, exercise="Leg Extension", flags=["skipped_sets"]),
+                     skipped_exercise="Step-Down")
+        with application.app_context():
+            p = UserProfile.query.get(profile)
+            assert flask_app._checkin_moment(p, event, level, self.SUPERSETS) is None
+            kind, _ = flask_app._checkin_moment(p, event, level)
+        assert kind == "skipped_sets"
+
+    def test_workout_page_marks_superset_partners_for_the_skip_check(self):
+        with open("templates/_trainer_chat.html", encoding="utf-8") as f:
+            assert "sameSuperset" in f.read()

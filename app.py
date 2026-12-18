@@ -592,8 +592,26 @@ def build_trainer_context(profile, planned_workout, phase_name=None):
             "recent": _format_recent_performance(
                 get_recent_performance(profile.id, ex.exercise_name, limit=2)),
         } for ex in exercises],
+        "supersets": plan_supersets(exercises),
         "review_suggestions": _latest_review_suggestions(profile.id),
     }
+
+
+def plan_supersets(exercises):
+    """The plan's supersets, in workout order, for the trainer: [{"exercises":
+    [names in order], "sets": rounds, "rest": seconds after each pair}]. Uses the
+    same pairing as the rest clock (planned_rests()): A1/A2 labels or "go
+    straight into" in the notes."""
+    rests = planned_rests(exercises)
+    groups = {}
+    for ex in exercises:
+        key = rests[ex.exercise_name]["group"]
+        if key:
+            groups.setdefault(key, []).append(ex)
+    return [{"exercises": [e.exercise_name for e in members],
+             "sets": max(int(e.sets_prescribed or 0) for e in members),
+             "rest": rests[members[-1].exercise_name]["round"]}
+            for members in groups.values()]
 
 
 def _chat_api_messages(rows):
@@ -714,9 +732,11 @@ def _workouts_this_week(profile_id):
     ).count()
 
 
-def _checkin_moment(profile, event, level):
+def _checkin_moment(profile, event, level, supersets=None):
     """Pick the most important moment in a page event that this chattiness
-    level speaks up for. Returns (kind, description) or None."""
+    level speaks up for. Returns (kind, description) or None. supersets
+    (plan_supersets()) keeps moving between the exercises of a superset from
+    counting as skipping sets."""
     if not isinstance(event, dict):
         return None
     allowed = set(level["events"])
@@ -737,8 +757,10 @@ def _checkin_moment(profile, event, level):
             candidates["pr"] = f"{this_set}. That's a personal record ({result['previous']})."
         elif result:
             candidates["beat_last_time"] = f"{this_set}, which beats last time ({result['previous']})."
+        skipped = str(event.get("skipped_exercise") or "the previous exercise")[:100]
+        if any(skipped in g["exercises"] and exercise in g["exercises"] for g in supersets or []):
+            flags.discard("skipped_sets")  # A1 -> A2 is the superset, not a skip
         if "skipped_sets" in flags:
-            skipped = str(event.get("skipped_exercise") or "the previous exercise")[:100]
             candidates["skipped_sets"] = f"They moved on from {skipped} with sets still unlogged."
         if "rep_drop" in flags:
             candidates["rep_drop"] = f"{this_set}. Reps are down 30% or more from their first set."
@@ -1272,7 +1294,9 @@ def suggest_sets(last_sets, reps_prescribed, sets_prescribed, *, progress=True, 
             weight = _round_weight(weight * (1 - recovery_cut), step, light_step)
         elif rep_range and reps is not None:
             low, high = rep_range
-            easy = rpe is None or rpe <= max_rpe + 1
+            # Another rep only below RPE 8 (with the default 7): an RPE 8 set
+            # holds its reps (Tim, 2026-12-18).
+            easy = rpe is None or rpe < max_rpe + 1
             if add_weight and weighted:
                 weight, reps = weight + weight_step(weight, step, light_step), low
             elif add_weight:
@@ -3755,14 +3779,15 @@ def api_workout_chat():
     if not message or len(message) > CHAT_MESSAGE_MAX_CHARS:
         return jsonify({"error": f"Messages must be 1 to {CHAT_MESSAGE_MAX_CHARS} characters."}), 400
 
-    context = ai.format_live_snapshot(data.get("snapshot"))
+    trainer_context = build_trainer_context(profile, planned_workout, _requested_phase(data))
+    context = ai.format_live_snapshot(data.get("snapshot"), trainer_context["supersets"])
     history = _chat_messages(profile.id, chat_key)[-CHAT_HISTORY_MAX_MESSAGES:]
     api_messages = _chat_api_messages(history)
     api_messages.append({"role": "user", "content": f"{context}\n\n{message}"})
 
     try:
         reply = ai.chat_with_trainer(
-            profile, build_trainer_context(profile, planned_workout, _requested_phase(data)), api_messages,
+            profile, trainer_context, api_messages,
             on_usage=record_ai_usage(profile.id, "chat", chat_key),
             history=_history_tools(profile, chat_key, data, can_email=True))
     except ai.AIRefusalError as e:
@@ -3859,7 +3884,8 @@ def api_workout_checkin():
     level = CHECKIN_LEVELS.get(profile.trainer_chattiness or DEFAULT_CHATTINESS)
     if not level or "events" not in level:
         return jsonify({"skipped": "off"})
-    moment = _checkin_moment(profile, data.get("event"), level)
+    trainer_context = build_trainer_context(profile, planned_workout, _requested_phase(data))
+    moment = _checkin_moment(profile, data.get("event"), level, trainer_context["supersets"])
     if moment is None:
         return jsonify({"skipped": "not_notable"})
     kind, description = moment
@@ -3872,12 +3898,13 @@ def api_workout_checkin():
     if usage["cost"] >= usage["budget"]:
         return jsonify({"skipped": "budget", "usage": usage})
 
-    turn = ai.format_checkin_turn(description, ai.format_live_snapshot(data.get("snapshot")))
+    turn = ai.format_checkin_turn(
+        description, ai.format_live_snapshot(data.get("snapshot"), trainer_context["supersets"]))
     history = _chat_messages(profile.id, chat_key)[-CHAT_HISTORY_MAX_MESSAGES:]
     api_messages = _chat_api_messages(history) + [{"role": "user", "content": turn}]
     try:
         reply = ai.trainer_checkin(
-            profile, build_trainer_context(profile, planned_workout, _requested_phase(data)), api_messages,
+            profile, trainer_context, api_messages,
             on_usage=record_ai_usage(profile.id, "checkin", chat_key),
             history=_history_tools(profile, chat_key, data))
     except Exception:
