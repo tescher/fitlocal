@@ -5931,3 +5931,95 @@ class TestCoachSupersets:
     def test_workout_page_marks_superset_partners_for_the_skip_check(self):
         with open("templates/_trainer_chat.html", encoding="utf-8") as f:
             assert "sameSuperset" in f.read()
+
+
+class TestTargetRpeByPhase:
+    """Tim, 2026-12-18: "The system needs to look at what phase I'm in and the
+    exercise instructions. The target RPE will be dependent on phase." The
+    target RPE is the effort ceiling for the prefill's progression."""
+    PHASES = [
+        {"phase_name": "Foundation", "phase_type": "progressive", "description": "Base strength at RPE 6-7."},
+        {"phase_name": "Recovery Week 1", "phase_type": "recovery", "description": "40% lighter, RPE 5."},
+        {"phase_name": "Build Phase", "phase_type": "progressive", "description": "Heavier, RPE 7-8."},
+        {"phase_name": "Peak", "phase_type": "progressive", "description": "Top sets."},
+    ]
+
+    @pytest.mark.parametrize("text, expected", [
+        ("RPE 8", (8, 8)), ("Work at RPE 6-7.", (6, 7)), ("@RPE 7.5", (7.5, 7.5)),
+        ("RPE: 7 to 8", (7, 8)), ("Leave 2-3 reps in reserve", (7, 8)), ("2 RIR", (8, 8)),
+        ("RIR 1", (9, 9)), ("Slow lowers", None), ("RPE 15", None),
+    ])
+    def test_rpe_from_text(self, text, expected):
+        assert flask_app.rpe_from_text(text) == expected
+
+    def test_phase_description_sets_the_target(self):
+        assert flask_app.target_rpe("Slow lowers.", "Foundation", self.PHASES) == (6, 7)
+        assert flask_app.target_rpe("", "Build Phase", self.PHASES) == (7, 8)
+
+    def test_notes_for_this_phase_beat_the_phase_description(self):
+        notes = "Pause at the bottom. Foundation: RPE 7 / Build: RPE 8-9"
+        assert flask_app.target_rpe(notes, "Foundation", self.PHASES) == (7, 7)
+        assert flask_app.target_rpe(notes, "Build Phase", self.PHASES) == (8, 9)
+
+    def test_notes_about_other_phases_dont_apply(self):
+        assert flask_app.target_rpe("Peak: RPE 9", "Foundation", self.PHASES) == (6, 7)
+
+    def test_general_note_rpe_when_the_phase_says_none(self):
+        assert flask_app.target_rpe("Keep it at RPE 8.", "Peak", self.PHASES) == (8, 8)
+        assert flask_app.target_rpe("Keep it at RPE 8.", None, []) == (8, 8)
+        assert flask_app.target_rpe("", None, []) is None
+
+    def test_recovery_week_uses_the_training_phase_before_it_unless_asked(self):
+        assert flask_app.target_rpe("", "Recovery Week 1", self.PHASES) == (6, 7)
+        assert flask_app.target_rpe("", "Recovery Week 1", self.PHASES, own_phase=True) == (5, 5)
+
+    def _suggest(self, last, target, reps="8-10", sets=3):
+        return flask_app.suggest_sets(last, reps, sets, target=target)
+
+    def test_set_at_the_target_keeps_its_reps(self):
+        s = self._suggest(_last((135, 9, 7), (135, 8, 6.5), (135, 8, 8)), target=(6, 7))
+        assert [v["reps"] for v in s.values()] == [9, 9, 8]
+
+    def test_higher_target_lets_rpe_8_add_a_rep(self):
+        s = self._suggest(_last((135, 9, 8), (135, 8, 8.5)), target=(8, 9), sets=2)
+        assert [v["reps"] for v in s.values()] == [10, 9]
+
+    def test_weight_goes_up_at_the_top_of_the_range_on_target(self):
+        s = self._suggest(_last((135, 10, 8), (135, 10, 8)), target=(7, 8), sets=2)
+        assert [(v["weight"], v["reps"]) for v in s.values()] == [(140, 8)] * 2
+        s = self._suggest(_last((135, 10, 8), (135, 10, 8)), target=(6, 7), sets=2)
+        assert [(v["weight"], v["reps"]) for v in s.values()] == [(135, 10)] * 2
+
+    def test_workout_page_prefill_follows_the_selected_phase(self, application, profile, active_plan):
+        with application.app_context():
+            plan = WorkoutPlan.query.get(active_plan)
+            data = json.loads(plan.plan_json)
+            data["phases"] = self.PHASES
+            plan.plan_json = json.dumps(data)
+            ex = PlannedExercise.query.filter_by(exercise_name="Bench Press").first()
+            ex.reps_prescribed, ex.notes = "8-12", ""
+            db.session.commit()
+            pw = ex.planned_workout_id
+        log_session(application, profile, pw, [("Bench Press", 3)], delta_days=2)
+        with application.app_context():
+            last = flask_app.get_last_performance(profile, "Bench Press")["sets"]
+            rpe = last[1]["rpe"]
+        assert rpe == 7  # log_session logs 135 x 10 @ RPE 7
+
+        def reps(phase):
+            with application.app_context():
+                exercises = PlannedExercise.query.filter_by(planned_workout_id=pw).all()
+                sug = flask_app.get_prefill_suggestions(UserProfile.query.get(profile), exercises,
+                                                        WorkoutPlan.query.get(active_plan), phase_name=phase)
+            return sug["Bench Press"]["normal"]["1"]["reps"]
+        assert reps("Foundation") == 10   # RPE 7 is Foundation's ceiling: hold
+        assert reps("Build Phase") == 11  # under Build's RPE 8: one more rep
+
+    def test_trainer_sees_each_exercises_target(self, application, profile, phased_plan, upper_body):
+        import ai
+        with application.app_context():
+            ctx = flask_app.build_trainer_context(UserProfile.query.first(), PlannedWorkout.query.get(upper_body))
+            assert ctx["exercises"][0]["target_rpe"] == (6, 7)   # _PHASES: Foundation at RPE 6-7
+            text = ai._trainer_system_prompt(UserProfile.query.get(profile), ctx)
+        assert "target RPE 6-7 this phase" in text
+        assert "Judge effort against the target RPE" in text

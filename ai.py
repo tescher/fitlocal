@@ -508,6 +508,10 @@ def _trainer_system_prompt(profile, workout_context):
         line = f"- {ex['name']}: {ex['sets']} sets x {ex['reps']} reps"
         if ex.get("rest_seconds"):
             line += f", rest {ex['rest_seconds']}s"
+        if ex.get("target_rpe"):
+            low, high = ex["target_rpe"]
+            line += f", target RPE {_fmt_number(low)}" + (f"-{_fmt_number(high)}" if high != low else "")
+            line += " this phase"
         if ex.get("notes"):
             line += f". Notes: {ex['notes']}"
         if ex.get("recent"):
@@ -541,6 +545,7 @@ How to reply:
 - Keep it short: one to three sentences, since they are reading between sets. Use a short list only when they ask for steps.
 - Be specific. Use the numbers they have logged today and their recent sessions, not generic advice.
 - The exercise notes are part of the plan: follow what they say (supersets, order, tempo, pauses) when you tell them what to do next.
+- Judge effort against the target RPE for this phase: a set at or above it means hold the reps or weight, not add more.
 - Be encouraging and practical, like a good in-person trainer. When something needs adjusting (weight, reps, rest, form, or swapping an exercise), give one clear next step.
 - If they describe pain beyond normal muscle effort (sharp or joint pain, chest pain, dizziness, numbness), tell them to stop that exercise rather than push through, and to get it checked if it persists.
 - Plain text only: no markdown headings, tables, or emojis.
