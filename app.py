@@ -579,21 +579,47 @@ def build_trainer_context(profile, planned_workout, phase_name=None):
     """
     exercises = (PlannedExercise.query.filter_by(planned_workout_id=planned_workout.id)
                  .order_by(PlannedExercise.order_index).all())
+    phase = _trainer_phase(profile, planned_workout, phase_name)
+    try:
+        phases = json.loads(planned_workout.plan.plan_json or "{}").get("phases") or []
+    except (ValueError, AttributeError):
+        phases = []
+    phases = [p for p in phases if isinstance(p, dict)]
     return {
         "plan_name": planned_workout.plan.name if planned_workout.plan else None,
         "workout_name": planned_workout.workout_name,
-        "phase": _trainer_phase(profile, planned_workout, phase_name),
+        "phase": phase,
         "exercises": [{
             "name": ex.exercise_name,
             "sets": ex.sets_prescribed,
             "reps": ex.reps_prescribed,
             "rest_seconds": ex.rest_seconds,
             "notes": ex.notes,
+            "target_rpe": (target_rpe(ex.notes, phase["name"] if phase else None, phases, own_phase=True)
+                           if ex.exercise_type not in ("warmup", "cooldown") else None),
             "recent": _format_recent_performance(
                 get_recent_performance(profile.id, ex.exercise_name, limit=2)),
         } for ex in exercises],
+        "supersets": plan_supersets(exercises),
         "review_suggestions": _latest_review_suggestions(profile.id),
     }
+
+
+def plan_supersets(exercises):
+    """The plan's supersets, in workout order, for the trainer: [{"exercises":
+    [names in order], "sets": rounds, "rest": seconds after each pair}]. Uses the
+    same pairing as the rest clock (planned_rests()): A1/A2 labels or "go
+    straight into" in the notes."""
+    rests = planned_rests(exercises)
+    groups = {}
+    for ex in exercises:
+        key = rests[ex.exercise_name]["group"]
+        if key:
+            groups.setdefault(key, []).append(ex)
+    return [{"exercises": [e.exercise_name for e in members],
+             "sets": max(int(e.sets_prescribed or 0) for e in members),
+             "rest": rests[members[-1].exercise_name]["round"]}
+            for members in groups.values()]
 
 
 def _chat_api_messages(rows):
@@ -714,9 +740,11 @@ def _workouts_this_week(profile_id):
     ).count()
 
 
-def _checkin_moment(profile, event, level):
+def _checkin_moment(profile, event, level, supersets=None):
     """Pick the most important moment in a page event that this chattiness
-    level speaks up for. Returns (kind, description) or None."""
+    level speaks up for. Returns (kind, description) or None. supersets
+    (plan_supersets()) keeps moving between the exercises of a superset from
+    counting as skipping sets."""
     if not isinstance(event, dict):
         return None
     allowed = set(level["events"])
@@ -737,8 +765,10 @@ def _checkin_moment(profile, event, level):
             candidates["pr"] = f"{this_set}. That's a personal record ({result['previous']})."
         elif result:
             candidates["beat_last_time"] = f"{this_set}, which beats last time ({result['previous']})."
+        skipped = str(event.get("skipped_exercise") or "the previous exercise")[:100]
+        if any(skipped in g["exercises"] and exercise in g["exercises"] for g in supersets or []):
+            flags.discard("skipped_sets")  # A1 -> A2 is the superset, not a skip
         if "skipped_sets" in flags:
-            skipped = str(event.get("skipped_exercise") or "the previous exercise")[:100]
             candidates["skipped_sets"] = f"They moved on from {skipped} with sets still unlogged."
         if "rep_drop" in flags:
             candidates["rep_drop"] = f"{this_set}. Reps are down 30% or more from their first set."
@@ -1226,6 +1256,82 @@ def phase_reps(reps_prescribed, phase_name, phases):
     return parts[0][1]
 
 
+_RPE_NUM = r"(\d{1,2}(?:\.5)?)"
+_RPE_PATTERNS = (
+    # "RPE 8", "RPE: 7-8", "@ RPE 7.5", "RPE 7 to 8"
+    (re.compile(r"\bRPE\s*[:@~=]?\s*" + _RPE_NUM + r"(?:\s*(?:-|–|—|to)\s*" + _RPE_NUM + r")?", re.I), False),
+    # "2 RIR", "2-3 reps in reserve", "RIR 2"
+    (re.compile(r"\b(\d)(?:\s*(?:-|–|—|to)\s*(\d))?\s*(?:RIR\b|reps?\s+in\s+(?:the\s+)?reserve)", re.I), True),
+    (re.compile(r"\bRIR\s*[:=]?\s*(\d)(?:\s*(?:-|–|—|to)\s*(\d))?", re.I), True),
+)
+# Segments of an exercise note: sentences, "/", ";", "|" and commas (a decimal
+# point such as "7.5" doesn't split).
+_NOTE_SPLIT = re.compile(r"(?<!\d)\.(?!\d)|[;/|\n,]")
+
+
+def rpe_from_text(text):
+    """The target RPE written in text, as (low, high), or None: "RPE 6-7" ->
+    (6, 7), "RPE 8" -> (8, 8), "2-3 reps in reserve" -> (7, 8)."""
+    found = []
+    for pattern, reserve in _RPE_PATTERNS:
+        m = pattern.search(text or "")
+        if m:
+            a = float(m.group(1))
+            b = float(m.group(2)) if m.group(2) else a
+            if reserve:
+                a, b = 10 - a, 10 - b
+            low, high = min(a, b), max(a, b)
+            if 1 <= low and high <= 10:
+                found.append((m.start(), (low, high)))
+    return min(found)[1] if found else None
+
+
+def _phase_order(phase_name, phases, own=False):
+    """The phases whose instructions apply to phase_name, best first: the phase
+    itself, or for a recovery phase the training phase before it (its normal
+    suggestions are the training phase's), unless own is set."""
+    names = [p.get("phase_name") or "" for p in phases or []]
+    if phase_name not in names:
+        return []
+    i = names.index(phase_name)
+    if own:
+        return [phases[i]]
+    order = [phases[j] for j in range(i, -1, -1) if phases[j].get("phase_type") != "recovery"]
+    return order[:1] or [phases[i]]
+
+
+def _mentions_phase(segment, phase):
+    name = (phase.get("phase_name") or "").strip()
+    if not name:
+        return False
+    words = {name.lower(), name.lower().split(" ")[0]}
+    return any(re.search(r"\b" + re.escape(w) + r"\b", segment, re.I) for w in words if len(w) > 2)
+
+
+def target_rpe(notes, phase_name, phases, own_phase=False):
+    """The target RPE for an exercise in this phase (Tim, 2026-12-18: "The
+    target RPE will be dependent on phase"), as (low, high) or None. Best first:
+    the exercise notes' RPE for this phase ("Build: RPE 7-8 / Peak: RPE 8-9"),
+    the phase's description ("Build base strength at RPE 6-7"), then an RPE in
+    the notes that names no phase. Notes about other phases are ignored.
+    own_phase uses a recovery phase's own RPE (for the trainer) rather than
+    the training phase before it (for the normal prefill)."""
+    phase = next(iter(_phase_order(phase_name, phases, own_phase)), None)
+    segments = [seg for seg in _NOTE_SPLIT.split(notes or "") if seg.strip()]
+    tagged = [(seg, [p for p in phases or [] if _mentions_phase(seg, p)]) for seg in segments]
+    if phase:
+        for seg, mentioned in tagged:
+            if phase in mentioned and rpe_from_text(seg):
+                return rpe_from_text(seg)
+        from_phase = rpe_from_text(phase.get("description"))
+        if from_phase:
+            return from_phase
+    for seg, mentioned in tagged:
+        if not mentioned and rpe_from_text(seg):
+            return rpe_from_text(seg)
+    return None
+
+
 def weight_step(weight, step=WEIGHT_STEP, light_step=LIGHT_WEIGHT_STEP):
     """How much weight to add: light_step under LIGHT_WEIGHT_LBS, otherwise step."""
     return light_step if weight < LIGHT_WEIGHT_LBS else step
@@ -1246,23 +1352,32 @@ def recovery_cut(phase_description, default=DEFAULT_RECOVERY_CUT):
 
 
 def suggest_sets(last_sets, reps_prescribed, sets_prescribed, *, progress=True, recovery_cut=None,
-                 max_rpe=PROGRESSION_MAX_RPE, step=WEIGHT_STEP, light_step=LIGHT_WEIGHT_STEP):
+                 max_rpe=PROGRESSION_MAX_RPE, step=WEIGHT_STEP, light_step=LIGHT_WEIGHT_STEP,
+                 target=None):
     """Suggested {set_number: {weight, reps, weight_b, reps_b}} from last time's
     sets (get_last_performance()["sets"]). Sets past last time's count repeat
     its last suggestion. A None weight is bodyweight. progress=False (warm-up,
     cool-down) repeats last time; recovery_cut takes that share off the weight
-    and keeps last time's reps."""
+    and keeps last time's reps.
+
+    target (target_rpe(): the phase's or the exercise's RPE, as (low, high))
+    is the effort ceiling: a set below its top gets another rep, one at or
+    above it keeps its reps, and the weight goes up once every set reached the
+    top of the rep range at or under it. Without a target, the profile's rules:
+    weight at max_rpe or less, another rep below max_rpe + 1."""
     numbers = sorted(n for n, v in last_sets.items() if v.get("reps") or v.get("weight"))
     if not numbers:
         return {}
     num = lambda v: float(v) if v not in (None, "") else None
     rep_range = _rep_range(reps_prescribed) if progress and recovery_cut is None else None
     working = [last_sets[n] for n in numbers]
+    weight_rpe = target[1] if target else max_rpe
+    rep_rpe = target[1] if target else max_rpe + 1
     add_weight = False
     if rep_range:
         low, high = rep_range
         add_weight = all((num(v.get("reps")) or 0) >= high
-                         and (num(v.get("rpe")) is None or num(v.get("rpe")) <= max_rpe)
+                         and (num(v.get("rpe")) is None or num(v.get("rpe")) <= weight_rpe)
                          for v in working)
 
     def one(v):
@@ -1272,7 +1387,7 @@ def suggest_sets(last_sets, reps_prescribed, sets_prescribed, *, progress=True, 
             weight = _round_weight(weight * (1 - recovery_cut), step, light_step)
         elif rep_range and reps is not None:
             low, high = rep_range
-            easy = rpe is None or rpe <= max_rpe + 1
+            easy = rpe is None or rpe < rep_rpe
             if add_weight and weighted:
                 weight, reps = weight + weight_step(weight, step, light_step), low
             elif add_weight:
@@ -1356,6 +1471,9 @@ def get_prefill_suggestions(profile, exercises, plan, phase_name=None):
             phases = json.loads(plan.plan_json or "{}").get("phases", [])
         except (TypeError, ValueError):
             phases = []
+        if phase_name is None:
+            position = get_plan_position(profile.id, plan)
+            phase_name = position.get("phase_name") if position else None
         recovery = [p for p in phases if p.get("phase_type") == "recovery" and p.get("phase_name")]
         recovery_names = [p["phase_name"] for p in recovery]
         if recovery:
@@ -1373,7 +1491,8 @@ def get_prefill_suggestions(profile, exercises, plan, phase_name=None):
             if first:
                 result[name] = {"normal": first, "recovery": first}
             continue
-        normal = suggest_sets(perf["sets"], reps, sets, progress=progress, **rules)
+        target = target_rpe(getattr(ex, "notes", None), phase_name, phases)
+        normal = suggest_sets(perf["sets"], reps, sets, progress=progress, target=target, **rules)
         deload = suggest_sets(perf["sets"], reps, sets, recovery_cut=cut, **rules) if progress else normal
         if normal:
             result[name] = {"normal": {str(k): v for k, v in normal.items()},
@@ -3755,14 +3874,15 @@ def api_workout_chat():
     if not message or len(message) > CHAT_MESSAGE_MAX_CHARS:
         return jsonify({"error": f"Messages must be 1 to {CHAT_MESSAGE_MAX_CHARS} characters."}), 400
 
-    context = ai.format_live_snapshot(data.get("snapshot"))
+    trainer_context = build_trainer_context(profile, planned_workout, _requested_phase(data))
+    context = ai.format_live_snapshot(data.get("snapshot"), trainer_context["supersets"])
     history = _chat_messages(profile.id, chat_key)[-CHAT_HISTORY_MAX_MESSAGES:]
     api_messages = _chat_api_messages(history)
     api_messages.append({"role": "user", "content": f"{context}\n\n{message}"})
 
     try:
         reply = ai.chat_with_trainer(
-            profile, build_trainer_context(profile, planned_workout, _requested_phase(data)), api_messages,
+            profile, trainer_context, api_messages,
             on_usage=record_ai_usage(profile.id, "chat", chat_key),
             history=_history_tools(profile, chat_key, data, can_email=True))
     except ai.AIRefusalError as e:
@@ -3859,7 +3979,8 @@ def api_workout_checkin():
     level = CHECKIN_LEVELS.get(profile.trainer_chattiness or DEFAULT_CHATTINESS)
     if not level or "events" not in level:
         return jsonify({"skipped": "off"})
-    moment = _checkin_moment(profile, data.get("event"), level)
+    trainer_context = build_trainer_context(profile, planned_workout, _requested_phase(data))
+    moment = _checkin_moment(profile, data.get("event"), level, trainer_context["supersets"])
     if moment is None:
         return jsonify({"skipped": "not_notable"})
     kind, description = moment
@@ -3872,12 +3993,13 @@ def api_workout_checkin():
     if usage["cost"] >= usage["budget"]:
         return jsonify({"skipped": "budget", "usage": usage})
 
-    turn = ai.format_checkin_turn(description, ai.format_live_snapshot(data.get("snapshot")))
+    turn = ai.format_checkin_turn(
+        description, ai.format_live_snapshot(data.get("snapshot"), trainer_context["supersets"]))
     history = _chat_messages(profile.id, chat_key)[-CHAT_HISTORY_MAX_MESSAGES:]
     api_messages = _chat_api_messages(history) + [{"role": "user", "content": turn}]
     try:
         reply = ai.trainer_checkin(
-            profile, build_trainer_context(profile, planned_workout, _requested_phase(data)), api_messages,
+            profile, trainer_context, api_messages,
             on_usage=record_ai_usage(profile.id, "checkin", chat_key),
             history=_history_tools(profile, chat_key, data))
     except Exception:

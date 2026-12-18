@@ -541,7 +541,10 @@ function coachSetFlags(row, block) {
         if (firstReps > 0 && reps <= firstReps * 0.7) flags.push('rep_drop');
     }
     const prev = COACH_CHECKIN.lastBlock;
-    if (prev && prev !== block && !coachSetRows(prev).every(coachRowDone)
+    // Going from A1 to A2 of a plan superset (and back) is the plan, not a skip.
+    const sameSuperset = prev && prev.dataset.supersetGroup
+        && prev.dataset.supersetGroup === block.dataset.supersetGroup;
+    if (prev && prev !== block && !sameSuperset && !coachSetRows(prev).every(coachRowDone)
             && !COACH_CHECKIN.skippedSent.has(prev.dataset.exerciseName)) {
         flags.push('skipped_sets');
         extra.skipped_exercise = prev.dataset.exerciseName;
