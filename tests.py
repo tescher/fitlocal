@@ -3807,7 +3807,7 @@ class TestRestTransitions:
         ])
         assert rests[first]["group"] == rests[second]["group"] is not None
         assert (rests[second]["round"], rests[second]["final"]) == (between, final)
-        assert rests["Box Squat"] == {"rest": 120, "group": None, "round": 15, "final": 120}
+        assert rests["Box Squat"] == {"rest": 120, "group": None, "round": 15, "final": 120, "exact": False}
         assert rests["Dead Bug"]["group"] is None
 
     def test_superset_toggle_rounds_are_15_s_then_the_planned_rest(self):
@@ -6023,3 +6023,343 @@ class TestTargetRpeByPhase:
             text = ai._trainer_system_prompt(UserProfile.query.get(profile), ctx)
         assert "target RPE 6-7 this phase" in text
         assert "Judge effort against the target RPE" in text
+
+
+# ---------------------------------------------------------------------------
+# Targets from the plan's text (Tim, 2026-12-22): "The set lines and the coach
+# should follow the plan at all times ... Only fall back to profile or guess if
+# ALL of that is missing."
+# ---------------------------------------------------------------------------
+
+class TestRecoveryLoadWording:
+    """"Deload to 80-85%" was read as the profile's 40% cut."""
+
+    @pytest.mark.parametrize("text, cut", [
+        ("Deload to 80-85% for weight.", 0.175),
+        ("Main lifts drop to 2 sets at about 80-85 percent of Week 3 loads, RPE 5-6.", 0.175),
+        ("Main lifts at 2 sets with about 80 percent of Week 7 loads", 0.2),
+        ("Use 80% of your working weight", 0.2),
+        ("reduce all working weights by 40%, drop to 2 sets", 0.4),
+        ("2 sets at 30% lighter", 0.3),
+        ("15-20% lighter", 0.175),
+        ("Cut volume by 40%, weights at 80%", 0.2),
+        ("Easy week", 0.25),
+    ])
+    def test_reads_both_ways_of_saying_it(self, text, cut):
+        assert flask_app.recovery_cut(text, default=0.25) == pytest.approx(cut)
+
+
+_T_PHASES = [
+    {"phase_name": "Foundation", "phase_type": "progressive", "week_start": 1, "week_end": 3,
+     "description": "Main lifts: 3 x 10, RPE 6-7."},
+    {"phase_name": "Recovery Week 1", "phase_type": "recovery", "week_start": 4, "week_end": 4,
+     "description": "Deload. Main lifts drop to 2 sets at about 80-85 percent of Week 3 loads, RPE 5-6. "
+                    "Accessories 1-2 sets."},
+    {"phase_name": "Build", "phase_type": "progressive", "week_start": 5, "week_end": 7,
+     "description": "Main lifts: 3 x 8-10 at RPE 7-8."},
+    {"phase_name": "Recovery Week 2", "phase_type": "recovery", "week_start": 8, "week_end": 8,
+     "description": "Easy week."},
+]
+_PRESS_NOTES = ("A1, superset with A2. Rest 75 s after each pair. First do 2 ramp sets: 8 reps at about 50 percent "
+                "and 4 reps at about 75 percent of the working weight. F: 3x10 at RPE 6-7. "
+                "R: 2x10 at about 80 percent load, RPE 5-6.")
+_CURL_NOTES = "RPE 7 maximum. R: 1x12 light, rest 30 s."
+_SQUAT_NOTES = "Weeks 5 and 7: 3 sets. Week 6: 2 sets. B: 3x8 at RPE 7-8. R: 2x8, 20 percent lighter."
+_MAIN_R = "Main lifts drop to 2 sets at about 80-85 percent of Week 3 loads, RPE 5-6"
+
+
+def _reading(ids):
+    """Claude's reply for the plan in targets_plan."""
+    rec = ["Recovery Week 1", "Recovery Week 2"]
+    return {"exercises": [
+        {"id": ids["Press"], "targets": [
+            {"phases": ["all"], "source": "Rest 75 s after each pair.", "rest_seconds": 75},
+            {"phases": ["all"], "source": "First do 2 ramp sets: 8 reps at about 50 percent and 4 reps at about "
+                                          "75 percent of the working weight.",
+             "ramp_sets": [{"reps": 8, "load_pct": 50}, {"reps": 4, "load_pct": 75}]},
+            {"phases": ["Foundation"], "source": "F: 3x10 at RPE 6-7", "sets": 3, "reps": "10", "rpe": [6, 7]},
+            {"phases": rec, "source": "R: 2x10 at about 80 percent load, RPE 5-6",
+             "sets": 2, "reps": "10", "load_pct": [80, 80], "rpe": [5, 6]},
+            {"phases": ["Recovery Week 1"], "source": _MAIN_R, "sets": 2, "load_pct": [80, 85], "rpe": [5, 6]},
+        ]},
+        {"id": ids["Row"], "targets": [
+            {"phases": ["Recovery Week 1"], "source": _MAIN_R, "sets": 2, "load_pct": [80, 85], "rpe": [5, 6]},
+        ]},
+        {"id": ids["Curl"], "targets": [
+            {"phases": ["all"], "source": "RPE 7 maximum", "rpe_cap": 7},
+            {"phases": rec, "source": "R: 1x12 light, rest 30 s", "sets": 1, "reps": "12", "rest_seconds": 30},
+            {"phases": ["Recovery Week 1"], "source": "Accessories 1-2 sets", "sets": [1, 2]},
+        ]},
+        {"id": ids["Raise"], "targets": [
+            {"phases": ["Recovery Week 1"], "source": "Accessories 1-2 sets", "sets": [1, 2]},
+        ]},
+        {"id": ids["Squat"], "targets": [
+            {"phases": ["all"], "weeks": [5, 7], "source": "Weeks 5 and 7: 3 sets", "sets": 3},
+            {"phases": ["all"], "weeks": [6], "source": "Week 6: 2 sets", "sets": 2},
+            {"phases": ["Build"], "source": "B: 3x8 at RPE 7-8", "sets": 3, "reps": "8", "rpe": [7, 8]},
+            {"phases": rec, "source": "R: 2x8, 20 percent lighter", "sets": 2, "reps": "8", "load_pct": 80},
+        ]},
+        {"id": ids["Stretch"], "targets": []},
+    ]}
+
+
+@pytest.fixture
+def unread_plan(application, active_plan):
+    """Workout A rewritten the way real plans are worded; not read yet."""
+    with application.app_context():
+        plan = WorkoutPlan.query.get(active_plan)
+        data = json.loads(plan.plan_json)
+        data["phases"] = _T_PHASES
+        plan.plan_json = json.dumps(data)
+        for pw in PlannedWorkout.query.filter_by(plan_id=plan.id):
+            for ex in list(pw.planned_exercises):
+                db.session.delete(ex)
+        pw = PlannedWorkout.query.filter_by(plan_id=plan.id, day_of_week="Workout A").first()
+        for i, (name, type_, sets, reps, rest, notes, cues) in enumerate([
+            ("Press", "main", 3, "8-10", 75, _PRESS_NOTES, "Stop at parallel."),
+            ("Row", "main", 3, "10-12", 75, "A2, superset with A1.", ""),
+            ("Curl", "main", 2, "10-12", 60, _CURL_NOTES, "Elbows pinned."),
+            ("Raise", "main", 2, "12-15", 60, "Light dumbbells.", ""),
+            ("Squat", "main", 3, "6-10", 120, _SQUAT_NOTES, ""),
+            ("Stretch", "cooldown", 1, "30 s per side", 0, "Gentle only.", ""),
+        ]):
+            db.session.add(PlannedExercise(
+                planned_workout_id=pw.id, exercise_name=name, exercise_type=type_, sets_prescribed=sets,
+                reps_prescribed=reps, rest_seconds=rest, notes=notes, form_cues=cues, order_index=i))
+        db.session.commit()
+        return plan.id
+
+
+def _exercise_ids():
+    return {ex.exercise_name: ex.id for ex in PlannedExercise.query.all()}
+
+
+def _targets_client(application):
+    with application.app_context():
+        return _mock_ai_client(_reading(_exercise_ids()))
+
+
+@pytest.fixture
+def targets_plan(application, profile, unread_plan):
+    """unread_plan after Claude has read it."""
+    application.config["PLAN_TARGETS_AUTO"] = True
+    try:
+        with patch("ai.get_client", return_value=_targets_client(application)):
+            with application.app_context():
+                assert flask_app.ensure_plan_targets(UserProfile.query.get(profile),
+                                                     WorkoutPlan.query.get(unread_plan))
+        yield unread_plan
+    finally:
+        application.config.pop("PLAN_TARGETS_AUTO", None)
+
+
+def _log(application, profile, phase, sets_by_exercise, days_ago):
+    """A completed Workout A in this phase: {exercise: [(weight, reps, rpe), ...]}."""
+    with application.app_context():
+        pw = PlannedWorkout.query.filter_by(day_of_week="Workout A").first()
+        ws = WorkoutSession(user_id=profile, planned_workout_id=pw.id, phase_name=phase,
+                            date=date.today() - timedelta(days=days_ago))
+        db.session.add(ws)
+        db.session.flush()
+        for name, rows in sets_by_exercise.items():
+            for i, (weight, reps, rpe) in enumerate(rows, start=1):
+                db.session.add(LoggedSet(session_id=ws.id, exercise_name=name, set_number=i,
+                                         weight_lbs=weight, reps_completed=reps, rpe=rpe))
+        db.session.commit()
+
+
+_WEEK_3 = {
+    "Press": [(20, 8, 5), (25, 4, 5), (35, 10, 8), (35, 10, 8), (30, 10, 8)],
+    "Row": [(30, 12, 6), (35, 10, 7.5), (35, 12, 8)],
+    "Curl": [(20, 11, 7), (20, 12, 8)],
+    "Raise": [(5, 13, 6), (5, 15, 7)],
+    "Stretch": [(None, 45, None)],
+}
+
+
+class TestTargetsFromThePlan:
+    def _page(self, application, profile, plan_id):
+        with application.app_context():
+            plan = WorkoutPlan.query.get(plan_id)
+            pw = PlannedWorkout.query.filter_by(plan_id=plan_id, day_of_week="Workout A").first()
+            exercises = PlannedExercise.query.filter_by(planned_workout_id=pw.id).order_by(
+                PlannedExercise.order_index).all()
+            return flask_app.page_targets(UserProfile.query.get(profile), exercises, plan)
+
+    def test_sets_follow_the_phase(self, application, profile, targets_plan):
+        t = self._page(application, profile, targets_plan)
+        rec = {name: v["sets"] - v["ramp"] for name, v in t["Recovery Week 1"].items()}
+        assert rec == {"Press": 2, "Row": 2, "Curl": 1, "Raise": 2, "Squat": 2, "Stretch": 1}
+        assert t["Foundation"]["Row"]["sets"] == 3
+        assert (t["Foundation"]["Press"]["sets"], t["Foundation"]["Press"]["ramp"]) == (5, 2)
+
+    def test_recovery_weight_is_80_percent_not_60(self, application, profile, targets_plan):
+        _log(application, profile, "Foundation", _WEEK_3, 8)
+        rec = self._page(application, profile, targets_plan)["Recovery Week 1"]
+        # ramp sets at 50% and 75% of today's 30, then two working sets
+        assert [(s["weight"], s["reps"]) for s in rec["Press"]["prefill"].values()] == [
+            (15, 8), (22.5, 4), (30, 10), (30, 10)]
+        assert [s["weight"] for s in rec["Row"]["prefill"].values()] == [25, 30]
+        # no load of its own: the phase's figure, not the profile's 40% cut
+        assert rec["Curl"]["prefill"]["1"]["weight"] == 17.5
+        assert rec["Curl"]["prefill"]["1"]["reps"] == 12
+
+    def test_profile_cut_only_when_the_plan_says_nothing(self, application, profile, targets_plan):
+        _log(application, profile, "Foundation", _WEEK_3, 8)
+        easy = self._page(application, profile, targets_plan)["Recovery Week 2"]
+        assert easy["Curl"]["prefill"]["1"]["weight"] == 12.5   # "Easy week.": 40% off 20
+        assert easy["Press"]["prefill"]["3"]["weight"] == 30    # the note's own 80 percent
+
+    def test_training_phase_stays_in_the_plans_rep_range(self, application, profile, targets_plan):
+        _log(application, profile, "Foundation", {"Row": [(35, 14, 9)] * 3, "Stretch": [(None, 45, None)]}, 8)
+        t = self._page(application, profile, targets_plan)["Build"]
+        assert [s["reps"] for s in t["Row"]["prefill"].values()] == [12, 12, 12]
+        assert t["Stretch"]["prefill"]["1"]["reps"] == 30       # cool-down as written, not last time's 45
+
+    def test_no_history_gives_the_plans_reps_and_no_weight(self, application, profile, targets_plan):
+        t = self._page(application, profile, targets_plan)["Recovery Week 1"]["Press"]["prefill"]
+        assert [(s["weight"], s["reps"]) for s in t.values()] == [(None, 8), (None, 4), (None, 10), (None, 10)]
+
+    def test_rest_from_the_plan_and_the_default_recovery_cut(self, application, profile, targets_plan):
+        t = self._page(application, profile, targets_plan)
+        assert t["Foundation"]["Press"]["clock"]["round"] == 75
+        # Tim, 2026-12-22: no Recovery rest in the plan -> the default cut stays
+        assert t["Recovery Week 1"]["Press"]["clock"]["round"] == 45
+        # a Recovery rest in the plan is used exactly as written
+        assert t["Recovery Week 1"]["Curl"]["clock"]["rest"] == 30
+        assert t["Foundation"]["Curl"]["clock"]["rest"] == 60
+
+    def test_weeks_and_caps(self, application, profile, targets_plan):
+        with application.app_context():
+            plan = WorkoutPlan.query.get(targets_plan)
+            ex = {e.exercise_name: e for e in PlannedExercise.query.all()}
+            get = lambda name, phase, week: flask_app.exercise_targets(
+                ex[name], _T_PHASES[phase], _T_PHASES, week, plan.targets_json, 40)
+            assert [get("Squat", 2, w)["sets"] for w in (5, 6, 7)] == [3, 2, 3]
+            assert get("Curl", 2, 5)["rpe"] == (7, 7)
+            assert get("Row", 1, 4)["rpe"] == (5, 6)
+            assert get("Raise", 0, 1)["load"] is None
+
+    def test_week_comes_from_workouts_done(self):
+        week = lambda n: flask_app._phase_week(_T_PHASES[2], {"phase_name": "Build", "workout_in_phase": n}, 3)
+        assert [week(n) for n in (1, 3, 4, 7, 9, 12)] == [5, 5, 6, 7, 7, 7]
+        assert flask_app._phase_week(_T_PHASES[2], {"phase_name": "Foundation", "workout_in_phase": 9}, 3) == 5
+
+    def test_workout_page_shows_the_phases_rows(self, client, application, profile, targets_plan):
+        _log(application, profile, "Recovery Week 1", {"Row": [(25, 12, 5)]}, 1)
+        html = client.get("/workout/today?show=0").data.decode()
+        block = html[html.index('data-exercise-name="Press"'):html.index('data-exercise-name="Row"')]
+        assert block.count('name="set_number"') == 4  # 2 ramp + 2 working
+        assert "2 ramp + 2 sets x 10 reps | RPE 5-6 | 80% of normal weight | Rest: 45s" in block
+
+    def test_note_rest_counts_for_a_plain_main_exercise(self):
+        rests = flask_app.planned_rests([_pe("Squat", "main", 90, "Rest 2 min between sets.")])
+        assert rests["Squat"]["rest"] == 120
+
+
+class TestReadingThePlan:
+    def test_values_need_a_source_that_is_in_the_plan(self, application, profile, unread_plan):
+        import plan_targets
+        with application.app_context():
+            ex = PlannedExercise.query.filter_by(exercise_name="Press").first()
+            raw = {"exercises": [{"id": ex.id, "targets": [
+                {"phases": ["Foundation"], "source": "5 sets because I say so", "sets": 5},
+                {"phases": ["Foundation"], "source": "f: 3x10  at RPE 6-7", "sets": 3, "rpe": [6, 70]},
+                {"phases": ["Nonsense"], "source": "F: 3x10 at RPE 6-7", "sets": 4},
+                {"phases": ["Foundation"], "source": _MAIN_R, "sets": 2},
+            ]}, {"id": 99999, "targets": []}]}
+            got = plan_targets.clean_reading(raw, [ex], _T_PHASES)
+        assert got == {ex.id: [{"phases": ["Foundation"], "source": "f: 3x10  at RPE 6-7",
+                                "from": "exercise", "sets": [3, 3]}]}
+
+    def test_request(self, application, targets_plan, profile, unread_plan):
+        import ai
+        client = _targets_client(application)
+        with patch("ai.get_client", return_value=client):
+            ai.read_plan_targets(_T_PHASES, [{"id": 1, "name": "Press", "notes": _PRESS_NOTES}])
+        kwargs = _ai_call_kwargs(client)
+        assert kwargs["model"] == ai.MODEL_TARGETS
+        assert "R: 2x10 at about 80 percent load" in kwargs["messages"][0]["content"]
+
+    def test_usage_is_recorded(self, application, targets_plan):
+        with application.app_context():
+            assert AIUsage.query.filter_by(feature="targets").count() == 1
+
+    def test_only_an_edited_exercise_is_read_again(self, client, application, targets_plan):
+        with application.app_context():
+            ids = _exercise_ids()
+            assert flask_app._unread_exercises(WorkoutPlan.query.get(targets_plan)) == []
+        client.patch(f"/api/plan/exercise/{ids['Curl']}", json={"notes": "R: 1x10."})
+        mock_client = _mock_ai_client({"exercises": [{"id": ids["Curl"], "targets": [
+            {"phases": ["Recovery Week 1"], "source": "R: 1x10", "sets": 1, "reps": "10"}]}]})
+        with patch("ai.get_client", return_value=mock_client):
+            html = client.get("/plan").data.decode()
+        prompt = _ai_call_kwargs(mock_client)["messages"][0]["content"]
+        assert "R: 1x10." in prompt and _PRESS_NOTES not in prompt
+        assert "R: 1x10" in html and "R: 2x10 at about 80 percent load" in html
+
+    def test_failed_reading_falls_back_and_isnt_repeated_at_once(self, client, application, profile, unread_plan):
+        application.config["PLAN_TARGETS_AUTO"] = True
+        try:
+            with patch("ai.get_client", side_effect=RuntimeError("down")) as get_client:
+                assert client.get("/workout/today?show=0").status_code == 200
+                html = client.get("/plan").data.decode()
+                assert get_client.call_count == 1
+                client.post("/plan/targets/read")
+                assert get_client.call_count == 2
+            assert "6 exercises not read yet" in html
+        finally:
+            application.config.pop("PLAN_TARGETS_AUTO", None)
+
+    def test_tests_and_plans_without_phases_never_call_claude(self, client, active_plan):
+        with patch("ai.get_client") as get_client:
+            client.get("/workout/today")
+            client.get("/plan")
+        get_client.assert_not_called()
+
+    def test_startup_migration_adds_the_column(self):
+        assert "ALTER TABLE workout_plan ADD COLUMN targets_json TEXT" in _read("app.py")
+
+
+class TestCoachFollowsTheTargets:
+    def _prompt(self, application, profile, phase):
+        import ai
+        with application.app_context():
+            pw = PlannedWorkout.query.filter_by(day_of_week="Workout A").first()
+            p = UserProfile.query.get(profile)
+            ctx = flask_app.build_trainer_context(p, pw, phase)
+            return ctx, ai._trainer_system_prompt(p, ctx)
+
+    def test_same_numbers_as_the_page(self, application, profile, targets_plan):
+        _log(application, profile, "Foundation", _WEEK_3, 8)
+        ctx, text = self._prompt(application, profile, "Recovery Week 1")
+        assert ("- Press: 2 sets x 10 reps, after 2 ramp sets (8 reps at 50%, 4 reps at 75% of the working weight), "
+                "suggested 30 lbs, rest 45s, target RPE 5-6 this phase") in text
+        assert "- Curl: 1 sets x 12 reps, suggested 17.5 lbs, rest 30s" in text
+        assert "Form cues: Elbows pinned." in text
+        assert "Use them exactly" in text
+        assert ctx["supersets"] == [{"exercises": ["Press", "Row"], "sets": 2, "rest": 45}]
+
+    def test_unread_plan_keeps_the_phase_override(self, application, profile, unread_plan):
+        _, text = self._prompt(application, profile, "Recovery Week 1")
+        assert "override the standard prescriptions" in text and "Use them exactly" not in text
+
+    def test_ramp_sets_are_labelled_and_not_rounds(self):
+        import ai
+        row = lambda reps, ramp: {"weight": "30" if reps else "", "reps": reps, "rpe": "", "notes": "", "ramp": ramp}
+        text = ai.format_live_snapshot({"exercises": [
+            {"name": "Press", "section": "main",
+             "sets": [row("8", True), row("4", True), row("10", False), row("", False)]},
+            {"name": "Row", "section": "main", "sets": [row("", False), row("", False)]},
+        ]}, [{"exercises": ["Press", "Row"], "sets": 2, "rest": 45}])
+        assert "ramp set 2: " in text and "set 1: 30" in text
+        assert "next is Row set 1" in text
+
+    def test_checkin_names_the_working_set(self, application, profile):
+        level = flask_app.CHECKIN_LEVELS["chatty"]
+        with application.app_context():
+            _, text = flask_app._checkin_moment(
+                UserProfile.query.get(profile),
+                {"type": "set_logged", "exercise": "Press", "set": 3, "set_label": "set 1",
+                 "weight": "30", "reps": "10", "flags": []}, level)
+        assert "Press set 1:" in text
