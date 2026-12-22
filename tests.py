@@ -6252,6 +6252,47 @@ class TestTargetsFromThePlan:
         assert block.count('name="set_number"') == 4  # 2 ramp + 2 working
         assert "2 ramp + 2 sets x 10 reps | RPE 5-6 | 80% of normal weight | Rest: 45s" in block
 
+    def _targets(self, entries, reps, sets=2, phase=1, week=4):
+        """exercise_targets() for a main exercise with this reading and standard reps."""
+        import plan_targets
+        ex = _pe("Move", "main", 60, "")
+        ex.id, ex.sets_prescribed, ex.reps_prescribed = 1, sets, reps
+        saved = plan_targets.merge(None, {1: entries}, {1: plan_targets.fingerprint(ex, _T_PHASES)}, [1])
+        t = flask_app.exercise_targets(ex, _T_PHASES[phase], _T_PHASES, week, saved, 40)
+        t["clock"] = {"rest": 60, "round": 60, "final": 60, "group": None}
+        return t
+
+    def test_an_effort_limit_is_not_shown_as_a_target(self):
+        cap = {"phases": ["all"], "source": "Cap at RPE 8", "from": "exercise", "rpe_cap": 8}
+        t = self._targets([cap], "12")
+        assert t["rpe"] == (8, 8) and "RPE 8 at most" in flask_app.targets_summary(t)
+        t = self._targets([cap, {"phases": ["Recovery Week 1"], "source": "RPE 5-6", "from": "phase",
+                                 "rpe": [5, 6]}], "12")
+        assert "RPE 5-6 |" in flask_app.targets_summary(t)
+
+    def test_group_reps_dont_replace_reps_counted_another_way(self):
+        group = {"phases": ["Foundation"], "source": "Accessories: 2 x 12-15", "from": "phase",
+                 "sets": [2, 2], "reps": "12-15"}
+        reps = lambda standard: self._targets([group], standard, sets=3, phase=0, week=1)
+        assert reps("10-12")["reps"] == "12-15"
+        assert (reps("8 per side")["reps"], reps("8 per side")["sets"]) == ("8 per side", 2)
+        assert reps("8 per side")["sources"].get("reps") is None
+        assert reps("30 s")["reps"] == "30 s"
+
+    def test_per_side_is_kept_when_the_notes_shorten_it(self):
+        note = lambda value: [{"phases": ["Recovery Week 1"], "source": "R", "from": "exercise", "reps": value}]
+        assert self._targets(note("8"), "10 per side")["reps"] == "8 per side"
+        assert self._targets(note("30 s"), "30-45 s each side")["reps"] == "30 s each side"
+        assert self._targets(note("8 per leg"), "10 per side")["reps"] == "8 per leg"
+        assert self._targets(note("8"), "10")["reps"] == "8"
+
+    def test_no_weight_cut_for_holds_or_exercises_kept_as_normal(self):
+        assert self._targets([], "30 s")["load"] == 1
+        assert self._targets([], "12")["load"] == pytest.approx(0.825)
+        kept = [{"phases": ["Recovery Week 1"], "source": "normal volume", "from": "phase", "load_pct": [100, 100]}]
+        t = self._targets(kept, "8")
+        assert t["load"] == 1 and "normal weight" not in flask_app.targets_summary(t)
+
     def test_note_rest_counts_for_a_plain_main_exercise(self):
         rests = flask_app.planned_rests([_pe("Squat", "main", 90, "Rest 2 min between sets.")])
         assert rests["Squat"]["rest"] == 120
