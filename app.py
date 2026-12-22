@@ -577,9 +577,33 @@ def _phase_week(phase, position, days_per_week):
     return min(week, _int_or_none(phase.get("week_end")) or week)
 
 
+_PLAIN_REPS_RE = re.compile(r"\s*\d+(\s*(-|–|—|to)\s*\d+)?\s*(reps)?\s*", re.I)
+_PER_SIDE_RE = re.compile(r"\b(?:per|each|every)\s+(?:side|leg|arm|hand|foot|way|direction)\b", re.I)
+_TIMED_REPS_RE = re.compile(r"\d\s*-?\s*(?:s|secs?|seconds?|mins?|minutes?)\b", re.I)
+
+
+def _planned_reps(ex, said, phase_name, phases):
+    """(reps, whether they come from the reading). A phase's rule for a whole
+    group ("Accessories: 2 x 12-15") doesn't replace standard reps counted
+    another way, such as "8 per side" or "30 s"; and "per side" is kept when the
+    exercise's note for the phase shortens it to "1x8"."""
+    standard = phase_reps(ex.reps_prescribed, phase_name, phases)
+    if "reps" not in said:
+        return standard, False
+    reps = said["reps"]["value"]
+    if (said["reps"]["rank"] == plan_targets.PHASE_TEXT and _PLAIN_REPS_RE.fullmatch(reps)
+            and re.search(r"\d", standard or "") and not _PLAIN_REPS_RE.fullmatch(standard)):
+        return standard, False
+    per_side = _PER_SIDE_RE.search(standard or "")
+    if per_side and not _PER_SIDE_RE.search(reps):
+        reps = f"{reps} {per_side.group(0)}"
+    return reps, True
+
+
 def exercise_targets(ex, phase, phases, week, targets_json, deload_pct):
     """What to do for one planned exercise in this phase:
-    {sets, ramp_sets, reps, rpe (low, high) or None, load (share of the normal
+    {sets, ramp_sets, reps, rpe (low, high) or None, rpe_is_limit (the plan gives
+    only a limit such as "cap at RPE 8", not a target), load (share of the normal
     working weight; None outside a load instruction), bodyweight, rest (seconds,
     exact) or None, read, sources {field: text}}.
 
@@ -600,18 +624,26 @@ def exercise_targets(ex, phase, phases, week, targets_json, deload_pct):
     standard = int(ex.sets_prescribed or 1)
     sets = min(max(standard, value("sets")[0]), value("sets")[1]) if value("sets") else standard
 
+    reps, reps_read = _planned_reps(ex, said, name, phases)
+    if not reps_read:
+        sources.pop("reps", None)
+
+    rpe_is_limit = False
     if entries is None:
         rpe = target_rpe(ex.notes, name, phases, own_phase=True) if main else None
     else:
         rpe = tuple(value("rpe")) if value("rpe") else None
         cap = value("rpe_cap")
         if cap is not None:
+            rpe_is_limit = rpe is None
             rpe = (min(rpe[0], cap), min(rpe[1], cap)) if rpe else (cap, cap)
 
     load = None
     if recovery and main:
         if value("load_pct"):
             load = sum(value("load_pct")) / 200
+        elif _TIMED_REPS_RE.search(reps or ""):
+            load = 1    # a hold is eased by its time and sets, not a weight cut
         else:
             load = 1 - recovery_cut(phase.get("description"), default=deload_pct / 100)
 
@@ -619,8 +651,8 @@ def exercise_targets(ex, phase, phases, week, targets_json, deload_pct):
     if value("rest_seconds"):
         rest = (value("rest_seconds"), said["rest_seconds"]["rank"] < plan_targets.EXERCISE_GENERAL)
     return {"sets": sets, "ramp_sets": value("ramp_sets") or [],
-            "reps": value("reps") or phase_reps(ex.reps_prescribed, name, phases),
-            "rpe": rpe, "load": load, "bodyweight": bool(value("bodyweight")), "rest": rest,
+            "reps": reps, "rpe": rpe, "rpe_is_limit": rpe_is_limit,
+            "load": load, "bodyweight": bool(value("bodyweight")), "rest": rest,
             "read": entries is not None, "sources": sources}
 
 
@@ -650,10 +682,11 @@ def targets_summary(t):
     parts = [f"{ramp}{t['sets']} set{'' if t['sets'] == 1 else 's'} x {reps}"]
     if t["rpe"]:
         low, high = t["rpe"]
-        parts.append(f"RPE {low:g}" + (f"-{high:g}" if high != low else ""))
+        parts.append(f"RPE {low:g}" + (f"-{high:g}" if high != low else "")
+                     + (" at most" if t["rpe_is_limit"] else ""))
     if t["bodyweight"]:
         parts.append("bodyweight")
-    elif t["load"] is not None:
+    elif t["load"] not in (None, 1):
         parts.append(f"{t['load'] * 100:g}% of normal weight")
     clock = t["clock"]
     parts.append(f"Rest: {clock['round'] if clock['group'] else clock['rest']}s")
@@ -739,6 +772,7 @@ def build_trainer_context(profile, planned_workout, phase_name=None):
             "notes": ex.notes,
             "form_cues": ex.form_cues,
             "target_rpe": targets[ex.exercise_name]["rpe"],
+            "rpe_is_limit": targets[ex.exercise_name]["rpe_is_limit"],
             "suggested": _suggested_text(suggested[ex.exercise_name], len(targets[ex.exercise_name]["ramp_sets"])),
             "recent": _format_recent_performance(
                 get_recent_performance(profile.id, ex.exercise_name, limit=2)),

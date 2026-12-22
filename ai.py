@@ -281,7 +281,7 @@ Rules:
 - Notes often use one-letter phase labels, for example "F:", "B:", "P:", "R:" for Foundation, Build, Peak and Recovery, or "F/B:" for two of them. A recovery label covers every recovery phase. "phases" is ["all"] only for text that names no phase.
 - "weeks" only when the text names particular weeks (plan week numbers). Give each group of weeks its own target.
 - Phase descriptions often set rules for groups such as main lifts, accessories or rehab items, or name exercises. Add a target to every exercise the rule covers, deciding from its name, notes and place in the workout. Rules for main lifts and accessories never cover warm-up or cool-down exercises.
-- When a phase says a group stays at normal volume, the standard prescription already covers it: add nothing for its sets and reps.
+- When a phase says a group stays at normal volume, the standard prescription already covers it: add nothing for its sets and reps. When a recovery phase keeps an exercise or group as normal or as written, record "load_pct": [100, 100] with that text as the source, unless the exercise's own note for the phase says otherwise.
 - "sets" counts working sets, not ramp-up sets. "3 x 10" means 3 sets of 10 reps.
 - "load_pct" is the share of the person's recent normal working weight to use for the whole phase: "about 80 percent load" is [80, 80], "80-85 percent of Week 3 loads" is [80, 85], "20 percent lighter" is [80, 80]. Leave it out for starting weights, weights in pounds, and vague words such as "light" or "heavier".
 - "bodyweight": true only when the text says to use no added weight in that phase.
@@ -576,7 +576,8 @@ def _trainer_system_prompt(profile, workout_context):
             line += f", rest {ex['rest_seconds']}s"
         if ex.get("target_rpe"):
             low, high = ex["target_rpe"]
-            line += f", target RPE {_fmt_number(low)}" + (f"-{_fmt_number(high)}" if high != low else "")
+            line += ", RPE limit" if ex.get("rpe_is_limit") else ", target RPE"
+            line += f" {_fmt_number(low)}" + (f"-{_fmt_number(high)}" if high != low else "")
             line += " this phase"
         if ex.get("notes"):
             line += f". Notes: {ex['notes']}"
