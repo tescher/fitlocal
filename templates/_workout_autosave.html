@@ -148,8 +148,8 @@ function restoreWorkoutDraft(draft) {
     }
     const phase = document.querySelector('select[name="phase_name"]');
     if (phase && draft.fields.phase_name) phase.value = draft.fields.phase_name;
-    // Suggestions follow the restored phase (a recovery phase suggests lighter weights).
-    if (typeof applyAllPrefill === 'function') applyAllPrefill();
+    // Targets and suggestions follow the restored phase; the rows stay as saved.
+    if (typeof applyPhaseTargets === 'function') applyPhaseTargets(false);
 
     // Keep the session clock running from when the workout really started.
     if (draft.sessionStart && typeof sessionStart !== 'undefined' && draft.sessionStart < sessionStart) {

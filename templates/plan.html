@@ -38,6 +38,35 @@
 </div>
 {% endif %}
 
+{% if exercise_phases %}
+<div class="card mb-2" id="planReading" data-status="{{ targets_job.status if targets_job else 'none' }}">
+    <h2>Your plan by phase</h2>
+    {% if targets_job and targets_job.status == 'running' %}
+    <p role="status">Reading your plan's phase and exercise notes. This takes a few minutes, and the page updates when it's done.</p>
+    {% elif targets_unread %}
+    <p>{{ targets_unread }} exercise{{ '' if targets_unread == 1 else 's' }} not read yet, so {{ 'it uses' if targets_unread == 1 else 'they use' }} the standard sets and reps.
+        {% if targets_job and targets_job.error %}<span class="text-muted">{{ targets_job.error }}</span>{% endif %}</p>
+    {% else %}
+    <p class="text-muted">Open "By phase" under an exercise to see what each phase asks for and the words in your plan it came from. The workout page and the coach use these numbers.</p>
+    {% endif %}
+    {% if not (targets_job and targets_job.status == 'running') %}
+    <form method="POST" action="{{ url_for('plan_targets_read') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-secondary btn-sm" type="submit">Read the plan again</button>
+    </form>
+    {% else %}
+    <script>
+    setInterval(async function() {
+        try {
+            const res = await fetch({{ url_for('plan_targets_status') | tojson }});
+            if (res.ok && (await res.json()).status !== 'running' && !document.querySelector('.save-bar.visible')) location.reload();
+        } catch (e) { /* try again on the next tick */ }
+    }, 5000);
+    </script>
+    {% endif %}
+</div>
+{% endif %}
+
 {% for workout in workouts %}
 <div class="exercise-block" id="workout-{{ workout.id }}">
     <h3>{{ workout.day_of_week }}: {{ workout.workout_name }}</h3>
@@ -106,6 +135,17 @@
                         <div class="view-val" style="font-size:.82rem;color:var(--text-muted);font-style:italic;">
                             Form cues: {{ ex.form_cues }}
                         </div>
+                        {% endif %}
+                        {% if exercise_phases.get(ex.id) %}
+                        <details class="view-val phase-targets">
+                            <summary>By phase</summary>
+                            <ul>
+                                {% for p in exercise_phases[ex.id] %}
+                                <li><strong>{{ p.phase }}:</strong> {{ p.summary }}
+                                    {% for source in p.sources %}<q>{{ source }}</q>{% endfor %}</li>
+                                {% endfor %}
+                            </ul>
+                        </details>
                         {% endif %}
                         <textarea class="edit-only inline-edit" style="display:none;width:100%;font-size:.85rem;min-height:3rem;resize:vertical;"
                                   placeholder="Form cues (optional)" data-field="form_cues">{{ ex.form_cues or '' }}</textarea>

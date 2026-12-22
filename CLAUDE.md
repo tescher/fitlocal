@@ -24,7 +24,7 @@ Create the following SQLAlchemy models:
 
 **UserProfile** — id, name, age, birthdate (nullable), sex, fitness_level (beginner/intermediate/advanced), goals (text), created_at, updated_at, ai_budget_per_workout (default $1.00, the trainer chat meter's budget), trainer_chattiness ("off"/"quiet"/"normal"/"chatty", default "normal"), trainer_style ("encouraging"/"tough_love"/"calm", default "encouraging"), prefill_suggestions (bool, default on: the workout page's suggested weight/reps; a checkbox on `/setup`), and its rules, also on `/setup` (Tim, 2026-12-13): prefill_max_rpe (7), prefill_weight_step (5), prefill_light_step (2.5, under 25 lbs), prefill_deload_pct (40); `prefill_rules()` reads them, `_parse_prefill_rules()` validates the form (`PREFILL_RULE_FIELDS`). When a birthdate is set it determines the age: read `profile.current_age` (never `profile.age` directly) wherever age is displayed or sent to the AI. `age` holds the manually entered age, or the last age computed from the birthdate, so profiles without a birthdate keep working.
 
-**WorkoutPlan** — id, user_id, name, description, days_per_week, plan_json (stores the full structured plan as JSON), status ("active" / "inactive" / "pending"), created_at, notes. `is_active` (bool) still exists in the table but is deprecated: filter and set plans by `status`, including in test fixtures.
+**WorkoutPlan** — id, user_id, name, description, days_per_week, plan_json (stores the full structured plan as JSON), status ("active" / "inactive" / "pending"), created_at, notes, targets_json (what the plan's text prescribes per exercise and phase; see "Plan Targets"). `is_active` (bool) still exists in the table but is deprecated: filter and set plans by `status`, including in test fixtures.
 
 **Exercise** — id, name, muscle_group, equipment, description
 
@@ -40,13 +40,13 @@ Create the following SQLAlchemy models:
 
 **TrainerChatMessage** — id, user_id, chat_key, session_id (nullable), role ("user"/"assistant"), kind ("chat" or "checkin"), content, context (the text sent to Claude as the user turn: the live-status block ahead of a user message, or the whole check-in prompt), created_at. A workout's chat is keyed by `chat_key` (generated when the workout page renders; a resumed session reuses `WorkoutSession.chat_key`) until log/pause sets `session_id`. Deleting a session or account deletes its chat rows.
 
-**AIUsage** — id, user_id, created_at, feature ("plan"/"review"/"chat"/"checkin"/"demo_search"), model, input/output/cache_read/cache_write tokens, cost_usd (estimated from `ai.PRICES`), chat_key (nullable). One row per Claude call.
+**AIUsage** — id, user_id, created_at, feature ("plan"/"review"/"chat"/"checkin"/"demo_search"/"targets"), model, input/output/cache_read/cache_write tokens, cost_usd (estimated from `ai.PRICES`), chat_key (nullable). One row per Claude call.
 
 **ExerciseDemo** — id, user_id, exercise_name (unique per user), family (`exercise_family()`), source ("wger"/"url"/"none"), wger_id, url, title (wger's name, shown on Settings), updated_at. The user's form-demo choice for an exercise; see "Exercise Demos". Deleting an account deletes its demos.
 
 **CoachEmail** — id, user_id, chat_key, to_address, subject, sent_at. One row per email the trainer chat sent (`send_email` tool); used for the daily cap. Deleting an account deletes them.
 
-**AIJob** — id, user_id, feature ("plan"), status ("running"/"done"/"error"), error, seen (its result has been flashed), created_at, finished_at. Tracks a slow Claude call running in a background thread (see `GET /generate-plan`). Deleting an account deletes its jobs.
+**AIJob** — id, user_id, feature ("plan"/"targets"), status ("running"/"done"/"error"), error, seen (its result has been flashed), created_at, finished_at. Tracks a slow Claude call running in a background thread (see `GET /generate-plan`). Deleting an account deletes its jobs.
 
 ---
 
@@ -86,6 +86,17 @@ Create the following SQLAlchemy models:
 **`GET /history/<session_id>`** — Detail view of a single session, visible only to the session's owner (anyone else is redirected to `/history`; no profile redirects to `/setup`). Shows all logged sets grouped by exercise, session notes, feeling rating, the trainer chat transcript (check-ins marked), and any AI review notes associated with that timeframe. Each exercise heading also has the same info-icon popup chart as `/workout/today` (see "Exercise History Popup Chart" below).
 
 **`GET /review`** — AI Progress Review page. Shows the last review if one exists (with date and what it covered, e.g. "Last 3 months · 14 sessions"). A range selector picks which completed sessions to review: **Last 1 month** (30 days) or **Last 3 months** (90 days), both spanning all plans with each session tagged with its plan name, or **Entire plan** (the default: all sessions in the active plan). Ranges are defined in `REVIEW_RANGES` in `app.py`. "Generate New Review" shows the shared loading overlay while the Anthropic API call runs, then saves the review (the range goes in `AIReview.data_summary`) and displays it with sections for: what's going well, what to watch, and suggested plan adjustments.
+
+### Plan Targets
+
+**Rule (Tim, 2026-12-22):** "The set lines and the coach should follow the plan at all times, including the phase notes, the exercise notes and cues, the rest times in the set notes, and # of sets in the phase notes ... Only fall back to profile or guess if ALL of that is missing." So the workout page, the rest clock and the coach must never work out sets, reps, weight, RPE or rest on their own: they use `workout_targets()` / `exercise_targets()` in `app.py`. Where older sections here describe `target_rpe()`, `recovery_cut()` or `phase_reps()`, those text searches now apply only to exercises that haven't been read.
+
+- **Reading:** `ai.read_plan_targets()` (`MODEL_TARGETS`) reads the phase descriptions, notes and form cues once per plan, in the background (`AIJob` feature "targets"). `plan_targets.clean_reading()` drops any value out of range or whose quoted source isn't in the plan, and it's saved in `WorkoutPlan.targets_json` with a fingerprint per exercise. `ensure_plan_targets()` runs on activating a plan and on opening the Plan or workout page, and reads only exercises that are unread or edited since. After a failure it waits `TARGETS_RETRY_HOURS` unless the Plan page's "Read the plan again" is pressed. It does nothing under `TESTING` unless `PLAN_TARGETS_AUTO` is set.
+- **Which text wins,** per value (`plan_targets.planned_values()`): the exercise's text for this phase (or week), the phase description, the exercise's general text, the standard sets/reps/rest fields, then the profile or a default. An `rpe_cap` ("RPE 7 maximum") always limits the target; when it is the only RPE given, `rpe_is_limit` makes the page and coach call it a limit ("RPE 7 at most"), not a target. `_planned_reps()`: a phase's group rule ("Accessories: 2 x 12-15") doesn't replace standard reps counted another way ("8 per side", "30 s"), and "per side" is kept when a note shortens it to "1x8". A set range such as "1-2 sets" keeps the standard count when it's inside the range.
+- **Recovery load** is a share of the last workout outside a recovery phase: the exercise's own percentage, else the phase description's (`recovery_cut()` reads both "by 40%" and "to 80-85%"), else the profile's deload cut. Timed holds, and exercises the plan keeps as normal, get no weight cut. Reps are the plan's for that phase.
+- **Ramp sets** in the notes get their own rows ahead of the working sets, labelled R1, R2 (`data-ramp`; saved `set_number` still counts every row). Weights are the plan's share of today's working weight; `_split_ramp()` keeps last time's ramp sets out of the working-set suggestions.
+- **Rest:** a rest in the notes counts for every exercise. A rest the plan gives for this phase runs as written; otherwise a recovery phase keeps the default one-third cut (Tim, 2026-12-22: "If the plan says nothing, use the default rules").
+- **Page:** `page_targets()` sends every phase's targets as `PHASE_TARGETS`. `applyPhaseTargets(true)` runs when the phase dropdown changes and adds or removes set rows, never one with something entered. The Plan page lists each phase's targets with the words they came from ("By phase").
 
 ### Trainer Chat
 
@@ -137,7 +148,7 @@ Powered by `GET /api/exercise/history?name=<exercise>` → `get_exercise_history
 
 ## AI Integration Details
 
-Use the `anthropic` Python SDK (1.x). Read the API key from an environment variable `ANTHROPIC_API_KEY`. Each feature's model is a constant at the top of `ai.py` (`MODEL_PLAN` and `MODEL_REVIEW` are `claude-opus-5-5` at high effort; `MODEL_CHAT` and `MODEL_CHECKIN` are `claude-sonnet-5-5` at low effort, kept the same so chat and check-ins share one prompt cache; `MODEL_DEMO_SEARCH` is `claude-opus-5-5` at low effort with web search); never hardcode a model ID elsewhere. Every Claude call takes an `on_usage` callback: routes pass `record_ai_usage(profile.id, "<feature>")` from `app.py` so the call lands in `AIUsage`, and `ai.PRICES` must list any model you add. Send requests through `_send()` / `_ask_claude()` in `ai.py`, which stream, set `output_config.effort`, enable server-side refusal fallbacks (`fallbacks="default"`), and read the reply from the text blocks. The 5.5 models always think first, so never read `content[0]`, and never pass `temperature`/`top_p`/`top_k` (they return a 400). A refusal raises `ai.AIRefusalError`.
+Use the `anthropic` Python SDK (1.x). Read the API key from an environment variable `ANTHROPIC_API_KEY`. Each feature's model is a constant at the top of `ai.py` (`MODEL_PLAN` and `MODEL_REVIEW` are `claude-opus-5-5` at high effort; `MODEL_CHAT` and `MODEL_CHECKIN` are `claude-sonnet-5-5` at low effort, kept the same so chat and check-ins share one prompt cache; `MODEL_TARGETS` is `claude-opus-5-5` at medium effort; `MODEL_DEMO_SEARCH` is `claude-opus-5-5` at low effort with web search); never hardcode a model ID elsewhere. Every Claude call takes an `on_usage` callback: routes pass `record_ai_usage(profile.id, "<feature>")` from `app.py` so the call lands in `AIUsage`, and `ai.PRICES` must list any model you add. Send requests through `_send()` / `_ask_claude()` in `ai.py`, which stream, set `output_config.effort`, enable server-side refusal fallbacks (`fallbacks="default"`), and read the reply from the text blocks. The 5.5 models always think first, so never read `content[0]`, and never pass `temperature`/`top_p`/`top_k` (they return a 400). A refusal raises `ai.AIRefusalError`.
 
 ### Plan Generation Prompt
 
@@ -201,6 +212,7 @@ fitlocal/
 ├── coach_tools.py       # trainer chat tools: read-only workout history lookups, send_email
 ├── mailer.py            # SMTP email (coach's send_email), settings from .env
 ├── demos.py             # exercise form demos: wger seed matches, saved choices
+├── plan_targets.py      # what the plan's text prescribes per exercise and phase: checks, storage, lookup
 ├── exercise_names.py    # exercise_family(): matches renamed variants of an exercise
 ├── export.py            # XLSX export logic
 ├── requirements.txt

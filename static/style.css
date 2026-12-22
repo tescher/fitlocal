@@ -888,6 +888,27 @@ tr:hover {
 }
 
 /* ===== Form Cues ===== */
+.phase-targets {
+    font-size: .85rem;
+    margin-top: .35rem;
+}
+.phase-targets summary {
+    cursor: pointer;
+    padding: .35rem 0;
+}
+.phase-targets ul {
+    margin: 0;
+    padding-left: 1.2rem;
+}
+.phase-targets li {
+    margin-bottom: .4rem;
+}
+.phase-targets q {
+    display: block;
+    color: var(--text-muted);
+    font-style: italic;
+}
+
 .form-cues {
     margin: 0.5rem 0;
     font-size: 0.9rem;
