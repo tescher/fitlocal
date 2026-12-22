@@ -175,6 +175,7 @@ function coachSnapshot() {
                 weight: val('weight'), reps: val('reps'),
                 weight_b: val('weight_b'), reps_b: val('reps_b'),
                 rpe: val('rpe'), notes: val('set_notes'),
+                ramp: row.dataset.ramp === '1',  // a lighter set before the working sets
                 rest_at: val('rest_at'),  // workout-timer second the set's clock was tapped
             });
         });
@@ -537,8 +538,9 @@ function coachSetFlags(row, block) {
     if (index > 0) {
         const prevRpe = parseFloat(coachRowValue(rows[index - 1], 'rpe'));
         if (rpe >= 9 && prevRpe >= 9) flags.push('high_rpe');
-        const firstReps = parseFloat(coachRowValue(rows[0], 'reps'));
-        if (firstReps > 0 && reps <= firstReps * 0.7) flags.push('rep_drop');
+        const working = rows.filter(function(r) { return !r.dataset.ramp; });
+        const firstReps = parseFloat(coachRowValue(working[0] || rows[0], 'reps'));
+        if (!row.dataset.ramp && firstReps > 0 && reps <= firstReps * 0.7) flags.push('rep_drop');
     }
     const prev = COACH_CHECKIN.lastBlock;
     // Going from A1 to A2 of a plan superset (and back) is the plan, not a skip.
@@ -577,6 +579,8 @@ function analyzeCoachSet(row) {
         type: 'set_logged',
         exercise: block.dataset.exerciseName,
         set: coachSetRows(block).indexOf(row) + 1,
+        set_label: row.dataset.ramp ? 'ramp set' : 'set '
+            + (coachSetRows(block).filter(function(r) { return !r.dataset.ramp; }).indexOf(row) + 1),
         weight: coachRowValue(row, 'weight'),
         reps: coachRowValue(row, 'reps'),
         rpe: coachRowValue(row, 'rpe'),

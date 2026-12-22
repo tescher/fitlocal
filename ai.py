@@ -10,6 +10,7 @@ MODEL_PLAN = "claude-opus-5-5"
 MODEL_REVIEW = "claude-opus-5-5"
 MODEL_CHAT = "claude-sonnet-5-5"
 MODEL_CHECKIN = "claude-sonnet-5-5"  # same model as chat so both share one prompt cache
+MODEL_TARGETS = "claude-opus-5-5"  # reads a plan's text into targets per exercise and phase
 MODEL_DEMO_SEARCH = "claude-opus-5-5"  # web search for exercise demo videos, at low effort
 
 # Server-side refusal fallback: if a safety classifier declines a request, the
@@ -243,6 +244,54 @@ Return only valid JSON, no commentary."""
     return _extract_json(_ask_claude(MODEL_PLAN, prompt, max_tokens=64000, effort="high", on_usage=on_usage))
 
 
+def read_plan_targets(phases, exercises, on_usage=None):
+    """Read what a plan's text prescribes for each exercise in each phase.
+
+    phases: plan_json phase dicts. exercises: dicts with id, workout, name, type,
+    sets, reps, rest_seconds, notes, form_cues. Returns Claude's JSON reply;
+    plan_targets.clean_reading() checks it before anything uses it."""
+    phase_data = [{k: p.get(k) for k in ("phase_name", "phase_type", "week_start", "week_end", "description")}
+                  for p in phases]
+    prompt = f"""Below is a workout plan: its training phases and its exercises. Record what the plan's text prescribes for each exercise in each phase, so an app can show the right sets, reps, load, effort and rest. Transcribe the plan; never add your own coaching judgment.
+
+Phases:
+{json.dumps(phase_data, ensure_ascii=False)}
+
+Exercises (sets, reps and rest_seconds are the standard prescription):
+{json.dumps(exercises, ensure_ascii=False)}
+
+Return only JSON, no commentary:
+{{"exercises": [{{"id": int, "targets": [{{
+  "phases": ["exact phase_name", ...] or ["all"],
+  "weeks": [int, ...],
+  "source": "the exact words this comes from",
+  "sets": int or [low, high],
+  "reps": "10" or "8-10" or "30 s",
+  "load_pct": [low, high],
+  "bodyweight": true,
+  "rpe": [low, high],
+  "rpe_cap": number,
+  "rest_seconds": int,
+  "ramp_sets": [{{"reps": int, "load_pct": number}}]
+}}]}}]}}
+
+Rules:
+- Include every exercise id once, with "targets": [] when the text adds nothing to its standard prescription. Leave out any field the source doesn't state; most targets have only two or three.
+- "source" must be copied word for word from that exercise's notes or form_cues, or from one phase's description. Keep it to the shortest sentence or clause that states the values. Use a separate target for each source: never mix values from a note and a phase description, or from two phase descriptions.
+- Notes often use one-letter phase labels, for example "F:", "B:", "P:", "R:" for Foundation, Build, Peak and Recovery, or "F/B:" for two of them. A recovery label covers every recovery phase. "phases" is ["all"] only for text that names no phase.
+- "weeks" only when the text names particular weeks (plan week numbers). Give each group of weeks its own target.
+- Phase descriptions often set rules for groups such as main lifts, accessories or rehab items, or name exercises. Add a target to every exercise the rule covers, deciding from its name, notes and place in the workout. Rules for main lifts and accessories never cover warm-up or cool-down exercises.
+- When a phase says a group stays at normal volume, the standard prescription already covers it: add nothing for its sets and reps.
+- "sets" counts working sets, not ramp-up sets. "3 x 10" means 3 sets of 10 reps.
+- "load_pct" is the share of the person's recent normal working weight to use for the whole phase: "about 80 percent load" is [80, 80], "80-85 percent of Week 3 loads" is [80, 85], "20 percent lighter" is [80, 80]. Leave it out for starting weights, weights in pounds, and vague words such as "light" or "heavier".
+- "bodyweight": true only when the text says to use no added weight in that phase.
+- "rpe" is the target effort. "rpe_cap" is a limit that must not be passed, such as "cap at RPE 8" or "RPE 7 maximum". "2 reps in reserve" is RPE 8.
+- "rest_seconds" is the rest between sets, or after the pair for a superset. Ignore pauses inside a set or a rep.
+- "ramp_sets" are lighter sets to do before the working sets, with load_pct as a share of the working weight.
+- Ignore conditions the app can't check (pain, equipment, how a session feels) and optional extras."""
+    return _extract_json(_ask_claude(MODEL_TARGETS, prompt, max_tokens=64000, effort="medium", on_usage=on_usage))
+
+
 def generate_progress_review(profile, sessions_data, plan_name=None, range_label=None, on_usage=None):
     """range_label (e.g. "the last 3 months") reviews a time window that may span
     several plans; without it, the sessions are all from the current plan."""
@@ -403,7 +452,8 @@ def _superset_next_lines(exercises, supersets):
     superset comes next (A1, B1, A2, B2, ...), so the trainer doesn't send them
     back for A's second set before B's first. Only supersets with a set logged
     and a set left."""
-    by_name = {str(ex.get("name") or ""): ex["_sets"] for ex in exercises}
+    by_name = {str(ex.get("name") or ""): [s for s in ex["_sets"] if s.get("ramp") is not True]
+               for ex in exercises}
     lines = []
     for group in supersets or []:
         members = [n for n in group.get("exercises", []) if n in by_name]
@@ -465,8 +515,10 @@ def format_live_snapshot(snapshot, supersets=None):
     for ex in exercises:
         name = str(ex.get("name") or "").strip()[:100]
         set_texts = []
+        ramps = sum(1 for s in ex["_sets"] if s.get("ramp") is True)
         for i, s in enumerate(ex["_sets"], start=1):
-            text = f"set {i}: {_format_logged_set(s)}"
+            label = f"ramp set {i}" if s.get("ramp") is True else f"set {i - ramps}"
+            text = f"{label}: {_format_logged_set(s)}"
             if rest_after.get(id(s)) is not None:
                 text += f", rested ~{rest_after[id(s)]} s after it"
             set_texts.append(text)
@@ -477,10 +529,12 @@ def format_live_snapshot(snapshot, supersets=None):
     return "\n".join(lines)
 
 
-def _phase_prompt(phase):
+def _phase_prompt(phase, targets_ready=False):
     """The plan phase section of the trainer prompt ("" when the plan has no
-    phases). The planned exercises list the plan's standard prescriptions, so
-    the phase's own instructions (e.g. a deload's fewer sets) must take priority."""
+    phases). With targets_ready the planned exercises already list this phase's
+    targets (app.exercise_targets()), the same ones the workout page shows.
+    Until the plan has been read they list the standard prescriptions, so the
+    phase's own instructions (e.g. a deload's fewer sets) must take priority."""
     if not phase:
         return ""
     kind = "a recovery (deload) phase" if phase.get("is_recovery") else "a training phase"
@@ -495,9 +549,15 @@ def _phase_prompt(phase):
         where.append(f"workout {phase['workout_in_phase']}" + (f" of {total} in this phase" if total else " in this phase"))
     detail = f" ({', '.join(where)})" if where else ""
     instructions = phase.get("description") or "None given."
-    return (f"Current training phase: {phase['name']}, {kind}{detail}.\n"
-            f"Phase instructions: {instructions}\n"
-            "These phase instructions override the standard prescriptions in the planned exercises "
+    header = f"Current training phase: {phase['name']}, {kind}{detail}.\nPhase instructions: {instructions}\n"
+    if targets_ready:
+        return (header
+                + "The sets, reps, weights, rest and RPE in the planned exercises below are already worked out "
+                "for this phase from these instructions and the exercise notes, and the workout page shows the "
+                "same numbers. Use them exactly; don't work out your own. Exercise notes that mention other "
+                "phases don't apply right now.\n")
+    return (header
+            + "These phase instructions override the standard prescriptions in the planned exercises "
             "below wherever they differ (sets, reps, load, RPE, tempo). Exercise notes that mention "
             "other phases don't apply right now.\n")
 
@@ -506,6 +566,12 @@ def _trainer_system_prompt(profile, workout_context):
     exercise_lines = []
     for ex in workout_context.get("exercises", []):
         line = f"- {ex['name']}: {ex['sets']} sets x {ex['reps']} reps"
+        if ex.get("ramp_sets"):
+            line += (f", after {len(ex['ramp_sets'])} ramp sets ("
+                     + ", ".join(f"{r['reps']} reps at {_fmt_number(r['load_pct'])}%" for r in ex["ramp_sets"])
+                     + " of the working weight)")
+        if ex.get("suggested"):
+            line += f", suggested {ex['suggested']}"
         if ex.get("rest_seconds"):
             line += f", rest {ex['rest_seconds']}s"
         if ex.get("target_rpe"):
@@ -514,6 +580,8 @@ def _trainer_system_prompt(profile, workout_context):
             line += " this phase"
         if ex.get("notes"):
             line += f". Notes: {ex['notes']}"
+        if ex.get("form_cues"):
+            line += f". Form cues: {ex['form_cues']}"
         if ex.get("recent"):
             line += f". Recent sessions: {ex['recent']}"
         exercise_lines.append(line)
@@ -531,11 +599,12 @@ def _trainer_system_prompt(profile, workout_context):
         superset_text = ("\nSupersets (from the exercise notes; the plan's order, so follow it):\n"
                          + "\n".join(pairs)
                          + "\nIn a superset, after a set of one exercise the next set is the partner's, "
-                         "not another set of the same exercise. Never tell them to do a second set "
+                         "not another set of the same exercise. Ramp sets come first, on their own, "
+                         "before the superset starts. Never tell them to do a second set "
                          "of an exercise before its partner's set of that round; the status block "
                          "says which set is next.\n")
     review = workout_context.get("review_suggestions") or "None yet."
-    phase_text = _phase_prompt(workout_context.get("phase"))
+    phase_text = _phase_prompt(workout_context.get("phase"), workout_context.get("targets_ready"))
     style = COACH_STYLES.get(getattr(profile, "trainer_style", None), COACH_STYLES[DEFAULT_COACH_STYLE])
     return f"""You are a personal trainer coaching {profile.name} through a workout in real time, by text chat between sets. Sometimes you also speak up unprompted, like a trainer watching from nearby.
 

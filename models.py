@@ -89,6 +89,8 @@ class WorkoutPlan(db.Model):
     current_week = db.Column(db.Integer, default=1)
     start_date = db.Column(db.Date, nullable=True)
     session_offset = db.Column(db.Integer, default=0)
+    # What the plan's text prescribes per exercise and phase (plan_targets.py)
+    targets_json = db.Column(db.Text)
 
     planned_workouts = db.relationship("PlannedWorkout", backref="plan", cascade="all, delete-orphan")
     phases = db.relationship(

@@ -7,6 +7,7 @@ import threading
 import uuid
 import calendar as cal_module
 from datetime import datetime, date, timedelta, timezone
+from types import SimpleNamespace
 
 from dotenv import load_dotenv
 from flask import Flask, render_template, request, redirect, url_for, flash, send_file, jsonify
@@ -50,6 +51,7 @@ from models import (  # noqa: E402
 from extensions import login_manager, bcrypt, csrf, limiter, oauth_client  # noqa: E402
 from exercise_names import exercise_family  # noqa: E402
 import demos  # noqa: E402
+import plan_targets  # noqa: E402
 
 db.init_app(app)
 login_manager.init_app(app)
@@ -169,6 +171,10 @@ with app.app_context():
                         ELSE 'inactive'
                     END
                 """))
+                conn.commit()
+
+            if "targets_json" not in wp_cols:
+                conn.execute(text("ALTER TABLE workout_plan ADD COLUMN targets_json TEXT"))
                 conn.commit()
 
         # Add status, elapsed_seconds, superset_exercises columns to workout_session if missing
@@ -301,7 +307,7 @@ DEFAULT_AI_BUDGET = 1.0
 AI_BUDGET_RANGE = (0.05, 50.0)
 AI_FEATURE_LABELS = {"chat": "Trainer chat", "checkin": "Trainer check-ins",
                      "plan": "Plan generation", "review": "Progress reviews",
-                     "demo_search": "Demo video searches"}
+                     "demo_search": "Demo video searches", "targets": "Reading plan targets"}
 
 CHAT_KEY_RE = re.compile(r"[0-9a-f]{32}")
 
@@ -469,14 +475,19 @@ def rest_from_text(text):
     return None
 
 
-def planned_rests(exercises):
+def planned_rests(exercises, written=None):
     """What each exercise's set-row clocks start, before the recovery-phase cut:
-    {name: {"rest", "group", "round", "final"}}.
+    {name: {"rest", "group", "round", "final", "exact"}}.
+
+    written ({name: (seconds, exact) or None}) is the rest the plan's text gives
+    for the exercises that have been read (exercise_targets()); the notes of the
+    others are searched here. "exact" marks a rest the plan gives for this phase,
+    which the recovery-phase cut must leave alone.
 
     - "rest": the clock of an exercise that is not in a superset. Warm-up and
       cool-down: the rest in the notes, else their rest_seconds, else a 15 s
-      transition. Main: the
-      planned rest_seconds (90 s when none).
+      transition. Main: the rest in the notes, else the planned rest_seconds
+      (90 s when none).
     - "group": the superset letter shared by a pair written in the plan's notes
       (A1/A2, B1/B2, ...; or an unlabelled "go straight into" with the next
       exercise), else None.
@@ -490,7 +501,14 @@ def planned_rests(exercises):
       one: its rounds are its set rows.
     The page's clockRestSeconds() picks transition, round or final per set row
     when the clock is tapped, so rows added with "+ Add Set" count."""
-    texts = {e.exercise_name: rest_from_text(e.notes) for e in exercises}
+    written = written or {}
+    texts, exact = {}, {}
+    for e in exercises:
+        if e.exercise_name in written:
+            texts[e.exercise_name], exact[e.exercise_name] = written[e.exercise_name] or (None, False)
+        else:
+            found = rest_from_text(e.notes)
+            texts[e.exercise_name], exact[e.exercise_name] = (found[0] if found else None), False
     groups = {}
     for e in exercises:
         m = _SUPERSET_LABEL.match(e.notes or "")
@@ -510,22 +528,136 @@ def planned_rests(exercises):
         text = texts[e.exercise_name]
         if e.exercise_type in ("warmup", "cooldown"):
             # Tim, 2026-12-15: the page shows "Rest: 30s", so the clock uses it.
-            rest = text[0] if text else int(e.rest_seconds or 0) or TRANSITION_REST_SECONDS
+            rest = text or int(e.rest_seconds or 0) or TRANSITION_REST_SECONDS
         else:
-            rest = int(e.rest_seconds or 0) or REST_FALLBACK_SECONDS
+            rest = text or int(e.rest_seconds or 0) or REST_FALLBACK_SECONDS
         rests[e.exercise_name] = {"rest": rest, "group": None,
-                                  "round": text[0] if text else TRANSITION_REST_SECONDS,
-                                  "final": text[0] if text else rest}
+                                  "round": text or TRANSITION_REST_SECONDS,
+                                  "final": rest, "exact": exact[e.exercise_name]}
 
     for key, members in groups.items():
-        written = next((texts[e.exercise_name][0] for e in members if texts[e.exercise_name]), None)
+        source = next((e.exercise_name for e in sorted(members, key=lambda m: not exact[m.exercise_name])
+                       if texts[e.exercise_name]), None)
+        pair_rest = texts.get(source)
         plan_rest = next((int(e.rest_seconds) for e in reversed(members) if e.rest_seconds), None)
         for e in members:
             rests[e.exercise_name].update(
                 group=key,
-                round=written or plan_rest or TRANSITION_REST_SECONDS,
-                final=written or plan_rest or REST_FALLBACK_SECONDS)
+                round=pair_rest or plan_rest or TRANSITION_REST_SECONDS,
+                final=pair_rest or plan_rest or REST_FALLBACK_SECONDS,
+                exact=exact.get(source, False))
     return rests
+
+
+# ---------------------------------------------------------------------------
+# Today's targets: the plan's prescription for each exercise in a phase
+# ---------------------------------------------------------------------------
+# Tim, 2026-12-22: "The set lines and the coach should follow the plan at all
+# times ... Only fall back to profile or guess if ALL of that is missing."
+# plan_targets.py holds what the plan's text says; exercise_targets() is the one
+# place that combines it with the standard fields and the defaults.
+
+def _plan_phases(plan):
+    try:
+        phases = json.loads(plan.plan_json or "{}").get("phases") or [] if plan else []
+    except (ValueError, AttributeError):
+        phases = []
+    return [p for p in phases if isinstance(p, dict) and p.get("phase_name")]
+
+
+def _phase_week(phase, position, days_per_week):
+    """The plan week the next workout falls in: counted from workouts done when
+    phase is the current one (never from dates), else the phase's first week."""
+    start = _int_or_none(phase.get("week_start"))
+    if start is None:
+        return None
+    if not position or position.get("phase_name") != phase["phase_name"]:
+        return start
+    week = start + ((position.get("workout_in_phase") or 1) - 1) // max(days_per_week or 3, 1)
+    return min(week, _int_or_none(phase.get("week_end")) or week)
+
+
+def exercise_targets(ex, phase, phases, week, targets_json, deload_pct):
+    """What to do for one planned exercise in this phase:
+    {sets, ramp_sets, reps, rpe (low, high) or None, load (share of the normal
+    working weight; None outside a load instruction), bodyweight, rest (seconds,
+    exact) or None, read, sources {field: text}}.
+
+    Each value comes from the plan's text (plan_targets.planned_values()), else
+    the exercise's standard fields, else a default: a recovery phase whose plan
+    gives no load uses the profile's deload cut. For an exercise that hasn't
+    been read, the notes and phase description are searched for the usual
+    wordings instead."""
+    name = phase["phase_name"] if phase else None
+    recovery = bool(phase) and phase.get("phase_type") == "recovery"
+    main = (ex.exercise_type or "main") == "main"
+    entries = plan_targets.entries_for(ex, phases, targets_json)
+    said = plan_targets.planned_values(entries, name, week)
+    sources = {field: v["source"] for field, v in said.items()}
+    value = lambda field: said[field]["value"] if field in said else None
+
+    # A range such as "1-2 sets" keeps the standard count when it is inside it.
+    standard = int(ex.sets_prescribed or 1)
+    sets = min(max(standard, value("sets")[0]), value("sets")[1]) if value("sets") else standard
+
+    if entries is None:
+        rpe = target_rpe(ex.notes, name, phases, own_phase=True) if main else None
+    else:
+        rpe = tuple(value("rpe")) if value("rpe") else None
+        cap = value("rpe_cap")
+        if cap is not None:
+            rpe = (min(rpe[0], cap), min(rpe[1], cap)) if rpe else (cap, cap)
+
+    load = None
+    if recovery and main:
+        if value("load_pct"):
+            load = sum(value("load_pct")) / 200
+        else:
+            load = 1 - recovery_cut(phase.get("description"), default=deload_pct / 100)
+
+    rest = None
+    if value("rest_seconds"):
+        rest = (value("rest_seconds"), said["rest_seconds"]["rank"] < plan_targets.EXERCISE_GENERAL)
+    return {"sets": sets, "ramp_sets": value("ramp_sets") or [],
+            "reps": value("reps") or phase_reps(ex.reps_prescribed, name, phases),
+            "rpe": rpe, "load": load, "bodyweight": bool(value("bodyweight")), "rest": rest,
+            "read": entries is not None, "sources": sources}
+
+
+def workout_targets(profile, exercises, plan, phase, position=None):
+    """exercise_targets() for a workout's exercises in one phase (a plan_json
+    phase dict, or None), plus "clock": the final seconds each exercise's clocks
+    start ({"rest", "round", "final", "group"}). Keyed by exercise name."""
+    phases = _plan_phases(plan)
+    week = _phase_week(phase, position, plan.days_per_week) if phase else None
+    deload_pct = prefill_rules(profile)["deload_pct"]
+    targets = {ex.exercise_name: exercise_targets(ex, phase, phases, week, plan.targets_json if plan else None,
+                                                  deload_pct) for ex in exercises}
+    rests = planned_rests(exercises, {name: t["rest"] for name, t in targets.items() if t["read"]})
+    phase_type = phase.get("phase_type") if phase else None
+    for name, t in targets.items():
+        r = rests[name]
+        cut = (lambda s: s) if r["exact"] else (lambda s: phase_rest_seconds(s, phase_type))
+        t["clock"] = {"rest": cut(r["rest"]), "round": cut(r["round"]), "final": cut(r["final"]),
+                      "group": r["group"]}
+    return targets
+
+
+def targets_summary(t):
+    """One line for the workout and plan pages: "2 ramp + 2 sets x 10 reps | ..."."""
+    ramp = f"{len(t['ramp_sets'])} ramp + " if t["ramp_sets"] else ""
+    reps = t["reps"] if re.search(r"[a-z]", t["reps"], re.I) else f"{t['reps']} reps"
+    parts = [f"{ramp}{t['sets']} set{'' if t['sets'] == 1 else 's'} x {reps}"]
+    if t["rpe"]:
+        low, high = t["rpe"]
+        parts.append(f"RPE {low:g}" + (f"-{high:g}" if high != low else ""))
+    if t["bodyweight"]:
+        parts.append("bodyweight")
+    elif t["load"] is not None:
+        parts.append(f"{t['load'] * 100:g}% of normal weight")
+    clock = t["clock"]
+    parts.append(f"Rest: {clock['round'] if clock['group'] else clock['rest']}s")
+    return " | ".join(parts)
 
 
 ADDED_EXERCISE_RESTS = {"rest": REST_FALLBACK_SECONDS, "group": None,
@@ -579,33 +711,55 @@ def build_trainer_context(profile, planned_workout, phase_name=None):
     """
     exercises = (PlannedExercise.query.filter_by(planned_workout_id=planned_workout.id)
                  .order_by(PlannedExercise.order_index).all())
+    plan = planned_workout.plan
     phase = _trainer_phase(profile, planned_workout, phase_name)
-    try:
-        phases = json.loads(planned_workout.plan.plan_json or "{}").get("phases") or []
-    except (ValueError, AttributeError):
-        phases = []
-    phases = [p for p in phases if isinstance(p, dict)]
+    plan_phase = next((p for p in _plan_phases(plan) if phase and p["phase_name"] == phase["name"]), None)
+    targets = workout_targets(profile, exercises, plan, plan_phase,
+                              get_plan_position(profile.id, plan) if plan else None)
+    skip = [p["phase_name"] for p in _plan_phases(plan) if p.get("phase_type") == "recovery"]
+    suggested = {ex.exercise_name: suggest_for_targets(
+        get_last_performance(profile.id, ex.exercise_name, skip_phases=skip, with_numbers=True),
+        targets[ex.exercise_name], ex.exercise_type, prefill_rules(profile)) for ex in exercises}
+
+    def _clock(name):
+        clock = targets[name]["clock"]
+        return clock["round"] if clock["group"] else clock["rest"]
+
     return {
         "plan_name": planned_workout.plan.name if planned_workout.plan else None,
         "workout_name": planned_workout.workout_name,
         "phase": phase,
+        "targets_ready": bool(targets) and all(t["read"] for t in targets.values()),
         "exercises": [{
             "name": ex.exercise_name,
-            "sets": ex.sets_prescribed,
-            "reps": ex.reps_prescribed,
-            "rest_seconds": ex.rest_seconds,
+            "sets": targets[ex.exercise_name]["sets"],
+            "ramp_sets": targets[ex.exercise_name]["ramp_sets"],
+            "reps": targets[ex.exercise_name]["reps"],
+            "rest_seconds": _clock(ex.exercise_name),
             "notes": ex.notes,
-            "target_rpe": (target_rpe(ex.notes, phase["name"] if phase else None, phases, own_phase=True)
-                           if ex.exercise_type not in ("warmup", "cooldown") else None),
+            "form_cues": ex.form_cues,
+            "target_rpe": targets[ex.exercise_name]["rpe"],
+            "suggested": _suggested_text(suggested[ex.exercise_name], len(targets[ex.exercise_name]["ramp_sets"])),
             "recent": _format_recent_performance(
                 get_recent_performance(profile.id, ex.exercise_name, limit=2)),
         } for ex in exercises],
-        "supersets": plan_supersets(exercises),
+        "supersets": plan_supersets(exercises, targets),
         "review_suggestions": _latest_review_suggestions(profile.id),
     }
 
 
-def plan_supersets(exercises):
+def _suggested_text(suggestion, ramps):
+    """The working sets' suggested weights for the trainer ("30 lbs", or
+    "35, 35, 30 lbs" when they differ), or None when there is no weight."""
+    weights = [s["weight"] for n, s in sorted(suggestion.items()) if n > ramps]
+    if not weights or None in weights:
+        return None
+    if len(set(weights)) == 1:
+        weights = weights[:1]
+    return ", ".join(f"{w:g}" for w in weights) + " lbs"
+
+
+def plan_supersets(exercises, targets=None):
     """The plan's supersets, in workout order, for the trainer: [{"exercises":
     [names in order], "sets": rounds, "rest": seconds after each pair}]. Uses the
     same pairing as the rest clock (planned_rests()): A1/A2 labels or "go
@@ -617,8 +771,10 @@ def plan_supersets(exercises):
         if key:
             groups.setdefault(key, []).append(ex)
     return [{"exercises": [e.exercise_name for e in members],
-             "sets": max(int(e.sets_prescribed or 0) for e in members),
-             "rest": rests[members[-1].exercise_name]["round"]}
+             "sets": max(targets[e.exercise_name]["sets"] if targets else int(e.sets_prescribed or 0)
+                         for e in members),
+             "rest": (targets[members[-1].exercise_name]["clock"]["round"] if targets
+                      else rests[members[-1].exercise_name]["round"])}
             for members in groups.values()]
 
 
@@ -758,7 +914,10 @@ def _checkin_moment(profile, event, level, supersets=None):
         reps = int(reps) if reps is not None else None
         flags = {f for f in (event.get("flags") or []) if f in CHECKIN_FLAGS} if isinstance(
             event.get("flags"), list) else set()
-        this_set = f"{exercise} set {set_number}: {_fmt_set(weight, reps or 0)}"
+        label = str(event.get("set_label") or "")
+        if not re.fullmatch(r"ramp set|set \d{1,2}", label):
+            label = f"set {set_number}"
+        this_set = f"{exercise} {label}: {_fmt_set(weight, reps or 0)}"
         candidates = {"set": f"They just logged {this_set}."}
         result = classify_set(profile.id, exercise, set_number, weight, reps) if exercise else None
         if result and result["kind"] == "pr":
@@ -1215,7 +1374,7 @@ LIGHT_WEIGHT_STEP = 2.5          # lbs added under LIGHT_WEIGHT_LBS
 LIGHT_WEIGHT_LBS = 25
 DEFAULT_RECOVERY_CUT = 0.4       # a deload phase that doesn't say how much lighter
 _REP_RANGE_RE = re.compile(r"(\d+)(?:\s*(?:-|–|—|to)\s*(\d+))?")
-_RECOVERY_CUT_RE = re.compile(r"(\d{1,2})\s*%")
+_PERCENT_RE = re.compile(r"(\d{1,3})(?:\s*(?:%|percent)?\s*(?:-|–|—|to)\s*(\d{1,3}))?\s*(?:%|percent\b)", re.I)
 
 
 def _rep_range(reps_prescribed):
@@ -1343,11 +1502,24 @@ def _round_weight(weight, step=WEIGHT_STEP, light_step=LIGHT_WEIGHT_STEP):
 
 
 def recovery_cut(phase_description, default=DEFAULT_RECOVERY_CUT):
-    """How much lighter a recovery phase goes, from its description ("reduce all
-    working weights by 40%", "30% lighter"); default when it doesn't say."""
-    m = _RECOVERY_CUT_RE.search(phase_description or "")
-    if m and 5 <= int(m.group(1)) <= 70:
-        return int(m.group(1)) / 100
+    """How much lighter a recovery phase goes, from its description; default
+    when it doesn't say. Reads both ways of putting it: a cut ("reduce all
+    working weights by 40%", "15-20% lighter") and a share to keep ("deload to
+    80-85%", "about 80-85 percent of Week 3 loads"). A range uses its middle.
+    Percentages of volume, sets or reps aren't about weight."""
+    text = phase_description or ""
+    for m in _PERCENT_RE.finditer(text):
+        before, after = text[max(0, m.start() - 30):m.start()].lower(), text[m.end():m.end() + 20].lower()
+        if re.search(r"\b(?:volume\s+(?:by|to|at)|(?:sets|reps)\s+by)\s+(?:about\s+)?$", before) \
+                or re.match(r"\s*(?:less|lower|fewer|of)?\s*(?:the\s+)?(?:volume|sets|reps)\b", after):
+            continue
+        percent = (int(m.group(1)) + int(m.group(2) or m.group(1))) / 2
+        lighter = re.match(r"\s*(?:lighter|less|lower|off|reduction|cut)\b", after)
+        by = re.search(r"\b(?:by|minus|cut|reduce)\s+(?:about\s+|roughly\s+|~\s*)?$|-$", before)
+        keep = re.search(r"\b(?:to|at)\s+(?:about\s+|around\s+|roughly\s+|~\s*)?$", before) or re.match(r"\s*of\b", after)
+        cut = percent if lighter or by or not (keep or percent > 50) else 100 - percent
+        if 5 <= cut <= 70:
+            return round(cut / 100, 4)
     return default
 
 
@@ -1406,6 +1578,85 @@ def suggest_sets(last_sets, reps_prescribed, sets_prescribed, *, progress=True, 
     for n in range(1, max(sets_prescribed or 0, numbers[-1]) + 1):
         result.setdefault(n, dict(last))
     return dict(sorted(result.items()))
+
+
+def _split_ramp(last_sets, ramps):
+    """(ramp set count, working sets renumbered from 1) of a past workout. Up to
+    `ramps` leading sets clearly lighter than the heaviest one were ramp sets."""
+    done = [last_sets[n] for n in sorted(last_sets) if last_sets[n].get("reps") or last_sets[n].get("weight")]
+    top = max((float(v.get("weight") or 0) for v in done), default=0)
+    count = 0
+    while top and count < min(ramps, len(done) - 1) and float(done[count].get("weight") or 0) < 0.9 * top:
+        count += 1
+    return count, {i: v for i, v in enumerate(done[count:], start=1)}
+
+
+def suggest_for_targets(last, targets, exercise_type, rules):
+    """Suggested {set number: {weight, reps, weight_b, reps_b}} for a set of
+    exercise_targets(), ramp sets first. last is get_last_performance() from the
+    last workout outside a recovery phase, or None. The plan decides the number
+    of sets, the reps and the load; last time only says where to start, and
+    progression (suggest_sets()) stays inside the plan's rep range."""
+    count, reps = targets["sets"], targets["reps"]
+    rep_range = _rep_range(reps)
+    working = _split_ramp(last["sets"], len(targets["ramp_sets"]))[1] if last else {}
+    main = (exercise_type or "main") == "main"
+    steps = {"step": rules["step"], "light_step": rules["light_step"]}
+    if not working:
+        rows = {int(n): v for n, v in plan_suggestion(reps, count).items()}
+    else:
+        rows = suggest_sets(working, reps, count, progress=main and targets["load"] is None,
+                            recovery_cut=1 - targets["load"] if main and targets["load"] is not None else None,
+                            target=targets["rpe"], max_rpe=rules["max_rpe"], **steps)
+        rows = {n: dict(v) for n, v in rows.items() if n <= count}
+        for row in rows.values():
+            if rep_range:
+                low, high = rep_range
+                # In training a set below the range works its way up to it; a
+                # recovery week, warm-up or cool-down is done as written.
+                as_written = not main or targets["load"] is not None
+                if row["reps"] is None or row["reps"] < low and as_written:
+                    row["reps"] = low
+                row["reps"] = min(row["reps"], high)
+            if targets["bodyweight"]:
+                row["weight"] = None
+    first = next(iter(rows.values()), None)
+    ramp_rows = []
+    for ramp in targets["ramp_sets"]:
+        weight = first["weight"] if first else None
+        if weight:
+            weight = _round_weight(weight * ramp["load_pct"] / 100, **steps)
+            weight = int(weight) if float(weight).is_integer() else weight
+        ramp_rows.append({"weight": weight or None, "reps": ramp["reps"], "weight_b": None, "reps_b": None})
+    return dict(enumerate(ramp_rows + list(rows.values()), start=1))
+
+
+def page_targets(profile, exercises, plan, selected=None):
+    """The workout page's targets for every phase of the plan, so switching the
+    phase dropdown needs no request: {phase name: {exercise name: {sets (rows,
+    ramp included), ramp, clock, summary, prefill}}}. A plan without phases has
+    one entry, "". prefill is empty when the profile has it turned off."""
+    phases = _plan_phases(plan)
+    position = get_plan_position(profile.id, plan) if plan else None
+    skip = [p["phase_name"] for p in phases if p.get("phase_type") == "recovery"]
+    rules = prefill_rules(profile)
+    last = {}
+    if profile.prefill_suggestions is not False:
+        last = {ex.exercise_name: get_last_performance(profile.id, ex.exercise_name, skip_phases=skip,
+                                                       with_numbers=True) for ex in exercises}
+    result = {}
+    for phase in phases or [None]:
+        targets = workout_targets(profile, exercises, plan, phase, position)
+        result[phase["phase_name"] if phase else ""] = {ex.exercise_name: {
+            "sets": targets[ex.exercise_name]["sets"] + len(targets[ex.exercise_name]["ramp_sets"]),
+            "ramp": len(targets[ex.exercise_name]["ramp_sets"]),
+            "clock": targets[ex.exercise_name]["clock"],
+            "summary": targets_summary(targets[ex.exercise_name]),
+            "prefill": {str(n): v for n, v in suggest_for_targets(
+                last[ex.exercise_name], targets[ex.exercise_name], ex.exercise_type, rules).items()}
+            if last else {},
+        } for ex in exercises}
+    return result
 
 
 def plan_suggestion(reps_prescribed, sets_prescribed):
@@ -1477,7 +1728,11 @@ def get_prefill_suggestions(profile, exercises, plan, phase_name=None):
         recovery = [p for p in phases if p.get("phase_type") == "recovery" and p.get("phase_name")]
         recovery_names = [p["phase_name"] for p in recovery]
         if recovery:
-            cut = recovery_cut(recovery[0].get("description"), default=default_cut)
+            # The selected recovery phase's own cut; from a training phase, the next one's.
+            names = [p.get("phase_name") for p in phases]
+            here = names.index(phase_name) if phase_name in names else 0
+            chosen = next((p for p in phases[here:] if p in recovery), recovery[0])
+            cut = recovery_cut(chosen.get("description"), default=default_cut)
     result = {}
     for ex in exercises:
         name = ex.exercise_name if hasattr(ex, "exercise_name") else ex["name"]
@@ -1796,8 +2051,8 @@ def get_rest_stats(user_id):
     set N+1 itself; REST_SECONDS_PER_REP per rep logged (both exercises of a
     superset) is taken off. Gaps that go backwards, or rests over
     REST_MAX_SECONDS or REST_MAX_PLANNED_FACTOR x the planned rest, are dropped.
-    The planned rest is what the clock suggested: phase_rest_seconds() of the
-    exercise's rest for the session's phase.
+    The planned rest is what the clock suggested in the session's phase
+    (workout_targets()).
 
     Returns {avg_rest, avg_planned, avg_gap, gaps, sessions} in whole seconds.
     """
@@ -1815,6 +2070,7 @@ def get_rest_stats(user_id):
 
     sessions = (WorkoutSession.query.filter(WorkoutSession.id.in_(session_ids))
                 .order_by(WorkoutSession.date, WorkoutSession.id).all())
+    profile = db.session.get(UserProfile, user_id)
     phase_types_by_plan = {}
     rests, planned, gaps = [], [], []
     trend = []
@@ -1830,13 +2086,15 @@ def get_rest_stats(user_id):
         if ws.planned_workout:
             # A gap between two sets of a plan-superset exercise holds its
             # partner's set too, so those exercises are left out.
-            ex_rests = planned_rests(PlannedExercise.query.filter_by(
-                planned_workout_id=ws.planned_workout_id).order_by(
-                    PlannedExercise.order_index, PlannedExercise.id).all())
-            planned_rest = {name: r["round" if name in supersets else "rest"]
-                            for name, r in ex_rests.items()}
-            in_pairs = {name for name, r in ex_rests.items() if r["group"]}
             plan = ws.planned_workout.plan
+            ws_phase = next((p for p in _plan_phases(plan) if p["phase_name"] == ws.phase_name), None)
+            clocks = {name: t["clock"] for name, t in workout_targets(
+                profile, PlannedExercise.query.filter_by(
+                    planned_workout_id=ws.planned_workout_id).order_by(
+                        PlannedExercise.order_index, PlannedExercise.id).all(), plan, ws_phase).items()}
+            planned_rest = {name: c["round" if name in supersets else "rest"]
+                            for name, c in clocks.items()}
+            in_pairs = {name for name, c in clocks.items() if c["group"]}
             if plan is not None:
                 if plan.id not in phase_types_by_plan:
                     phase_types_by_plan[plan.id] = _plan_phase_types(plan)
@@ -1849,7 +2107,7 @@ def get_rest_stats(user_id):
         for name, sets in by_exercise.items():
             if name in in_pairs:
                 continue
-            suggested = phase_rest_seconds(planned_rest.get(name), phase_type)
+            suggested = planned_rest.get(name) or phase_rest_seconds(None, phase_type)
             for number, ls in sets.items():
                 nxt = sets.get(number + 1)
                 if nxt is None:
@@ -2423,7 +2681,8 @@ def _latest_ai_job(profile_id, feature):
         age = datetime.now(timezone.utc).replace(tzinfo=None) - job.created_at.replace(tzinfo=None)
         if age > timedelta(minutes=AI_JOB_STALE_MINUTES):
             job.status = "error"
-            job.error = ("Plan generation didn't finish (the server may have restarted). "
+            what = "Reading the plan" if feature == "targets" else "Plan generation"
+            job.error = (f"{what} didn't finish (the server may have restarted). "
                          "Please try again.")
             job.finished_at = datetime.now(timezone.utc)
             db.session.commit()
@@ -2485,6 +2744,116 @@ def _run_plan_job(job_id, profile_id, include_review, extra_context):
                 db.session.commit()
         finally:
             db.session.remove()
+
+
+TARGETS_RETRY_HOURS = 6  # after a failed reading, wait this long before trying again unasked
+
+
+def _plan_exercises(plan):
+    return (PlannedExercise.query.join(PlannedWorkout, PlannedExercise.planned_workout_id == PlannedWorkout.id)
+            .filter(PlannedWorkout.plan_id == plan.id)
+            .order_by(PlannedWorkout.order_index, PlannedExercise.order_index, PlannedExercise.id).all())
+
+
+def _unread_exercises(plan):
+    phases = _plan_phases(plan)
+    return [ex for ex in _plan_exercises(plan)
+            if plan_targets.entries_for(ex, phases, plan.targets_json) is None]
+
+
+def _targets_reading(profile, plan):
+    """True while the plan is being read (some targets still use the fallback rules)."""
+    job = _latest_ai_job(profile.id, "targets") if plan else None
+    return bool(job and job.status == "running")
+
+
+def ensure_plan_targets(profile, plan, force=False):
+    """Start reading the plan's text in the background when some of it hasn't
+    been read: a newly activated plan, or exercises edited since. force reads
+    everything again (the Plan page's button). Without force, a failed reading
+    isn't repeated for TARGETS_RETRY_HOURS. Returns whether a reading started."""
+    if not app.config.get("PLAN_TARGETS_AUTO", not app.config.get("TESTING")):
+        return False
+    if not plan or not os.environ.get("ANTHROPIC_API_KEY") or not _plan_phases(plan):
+        return False
+    exercises = _plan_exercises(plan) if force else _unread_exercises(plan)
+    if not exercises:
+        return False
+    job = _latest_ai_job(profile.id, "targets")
+    if job and job.status == "running":
+        return False
+    if job and job.status == "error" and not force and job.finished_at and (
+            datetime.now(timezone.utc).replace(tzinfo=None) - job.finished_at.replace(tzinfo=None)
+            < timedelta(hours=TARGETS_RETRY_HOURS)):
+        return False
+    job = AIJob(user_id=profile.id, feature="targets", status="running")
+    db.session.add(job)
+    db.session.commit()
+    _start_background(_run_targets_job, job.id, profile.id, plan.id, [ex.id for ex in exercises])
+    return True
+
+
+def _run_targets_job(job_id, profile_id, plan_id, exercise_ids):
+    """Background thread: read the plan text of these exercises and save the targets."""
+    with app.app_context():
+        try:
+            plan = db.session.get(WorkoutPlan, plan_id)
+            phases = _plan_phases(plan)
+            wanted = set(exercise_ids)
+            exercises = [ex for ex in _plan_exercises(plan) if ex.id in wanted]
+            payload = [{"id": ex.id, "workout": ex.planned_workout.workout_name, "name": ex.exercise_name,
+                        "type": ex.exercise_type, "sets": ex.sets_prescribed, "reps": ex.reps_prescribed,
+                        "rest_seconds": ex.rest_seconds, "notes": ex.notes or "", "form_cues": ex.form_cues or ""}
+                       for ex in exercises]
+            # The text as sent: an edit made while Claude reads leaves a different
+            # fingerprint, so that exercise stays unread and is read again.
+            fingerprints = {ex.id: plan_targets.fingerprint(ex, phases) for ex in exercises}
+            sent = [SimpleNamespace(id=p["id"], notes=p["notes"], form_cues=p["form_cues"]) for p in payload]
+            db.session.commit()  # no open transaction during the call
+
+            from ai import read_plan_targets
+            raw = read_plan_targets(phases, payload, on_usage=record_ai_usage(profile_id, "targets"))
+            readings = plan_targets.clean_reading(raw, sent, phases)
+
+            plan = db.session.get(WorkoutPlan, plan_id, populate_existing=True)
+            plan.targets_json = plan_targets.merge(plan.targets_json, readings, fingerprints,
+                                                   [ex.id for ex in _plan_exercises(plan)])
+            job = db.session.get(AIJob, job_id)
+            missed = len(sent) - len(readings)
+            job.status = "error" if missed else "done"
+            job.error = f"{missed} exercises could not be read." if missed else None
+            job.finished_at = datetime.now(timezone.utc)
+            db.session.commit()
+        except Exception as e:
+            db.session.rollback()
+            app.logger.exception("Reading plan targets, job %s, failed", job_id)
+            job = db.session.get(AIJob, job_id)
+            if job:
+                job.status = "error"
+                job.error = f"Error reading the plan: {e}"
+                job.finished_at = datetime.now(timezone.utc)
+                db.session.commit()
+        finally:
+            db.session.remove()
+
+
+@app.route("/plan/targets/read", methods=["POST"])
+@login_required
+def plan_targets_read():
+    """Read the whole plan again (the Plan page's button)."""
+    profile = get_profile()
+    plan = get_active_plan(profile.id) if profile else None
+    if not ensure_plan_targets(profile, plan, force=True) and not _targets_reading(profile, plan):
+        flash("The plan can't be read right now.", "error")
+    return redirect(url_for("plan_view"))
+
+
+@app.route("/plan/targets/status")
+@login_required
+def plan_targets_status():
+    profile = get_profile()
+    job = _latest_ai_job(profile.id, "targets") if profile else None
+    return jsonify({"status": job.status if job else "none"})
 
 
 @app.route("/generate-plan")
@@ -2669,6 +3038,7 @@ def confirm_plan():
             db.session.add(pe)
 
     db.session.commit()
+    ensure_plan_targets(profile, plan)
     flash("Workout plan activated!", "success")
     return redirect(url_for("index"))
 
@@ -2718,6 +3088,7 @@ def workout_today():
     if not next_workout:
         flash("No workouts found in your plan. Try regenerating it.", "error")
         return redirect(url_for("index"))
+    ensure_plan_targets(profile, active_plan)
 
     ctx = _build_workout_context(profile, next_workout, active_plan)
     return render_template("workout_today.html", **ctx)
@@ -3108,6 +3479,10 @@ def _build_workout_context(profile, planned_workout, active_plan, *, resume_sess
         recent_perf=recent_perf,
         last_perf_json=last_perf_json,
         prefill=prefill,
+        phase_targets=page_targets(
+            profile, PlannedExercise.query.filter_by(planned_workout_id=planned_workout.id)
+            .order_by(PlannedExercise.order_index).all(), active_plan),
+        targets_reading=_targets_reading(profile, active_plan),
         recent_perf_json=recent_perf_json,
         all_plan_workouts=all_plan_workouts,
         paused_session=None,
@@ -3447,6 +3822,24 @@ def export_download():
     )
 
 
+def _plan_page_targets(profile, plan, workouts):
+    """{PlannedExercise.id: [{"phase", "summary", "sources"}]} for the Plan page:
+    each phase's targets with the plan sentences they came from."""
+    phases = _plan_phases(plan)
+    position = get_plan_position(profile.id, plan)
+    result = {}
+    for pw in workouts:
+        exercises = sorted(pw.planned_exercises, key=lambda e: (e.order_index or 0, e.id))
+        for phase in phases:
+            targets = workout_targets(profile, exercises, plan, phase, position)
+            for ex in exercises:
+                t = targets[ex.exercise_name]
+                result.setdefault(ex.id, []).append({
+                    "phase": phase["phase_name"], "summary": targets_summary(t),
+                    "sources": list(dict.fromkeys(t["sources"].values())) if t["read"] else []})
+    return result
+
+
 @app.route("/plan")
 @login_required
 def plan_view():
@@ -3470,9 +3863,13 @@ def plan_view():
         )
         phases = active_plan.phases
         current_phase = get_current_phase(profile.id, active_plan)
+        ensure_plan_targets(profile, active_plan)
 
     return render_template(
         "plan.html",
+        exercise_phases=_plan_page_targets(profile, active_plan, workouts) if active_plan else {},
+        targets_job=_latest_ai_job(profile.id, "targets") if active_plan else None,
+        targets_unread=len(_unread_exercises(active_plan)) if active_plan and _plan_phases(active_plan) else 0,
         plan=active_plan,
         workouts=workouts,
         phases=phases,
@@ -3560,6 +3957,7 @@ def reactivate_plan(plan_id):
     # update_plan_week(). Left stale, a resumed plan reads as finished.
     plan.start_date = date.today()
     db.session.commit()
+    ensure_plan_targets(profile, plan)
 
     flash(f'"{plan.name}" is now your active plan.', "success")
     return redirect(url_for("plan_view"))

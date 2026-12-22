@@ -89,6 +89,11 @@
     <noscript><button type="submit" class="btn btn-secondary">Switch</button></noscript>
 </form>
 
+{# This phase's targets from the plan (page_targets() in app.py) #}
+{% set today = phase_targets.get(selected_phase_name) or (phase_targets.values() | first) %}
+{% if targets_reading %}
+<p class="text-muted" role="status">Your plan's instructions are still being read. Until that finishes, sets, reps and weights use the standard numbers. Reload this page in a few minutes, before you start.</p>
+{% endif %}
 {% if plan_phases %}
 <div class="workout-switcher">
     <select name="phase_name" form="workoutForm">
@@ -153,8 +158,7 @@
         </div>
         <input type="checkbox" name="superset_exercise" value="{{ exercise.exercise_name }}" class="superset-checkbox" {{ 'checked' if is_superset else '' }} style="display:none">
         <div class="exercise-meta">
-            {{ exercise.sets_prescribed }} sets x {{ exercise.reps_prescribed }} reps
-            {% if exercise.rest_seconds %} | Rest: {{ exercise.rest_seconds }}s{% endif %}
+            <span class="target-summary">{{ today[exercise.exercise_name].summary }}</span>
             {% if exercise.notes %} | {{ exercise.notes }}{% endif %}
         </div>
         {% if exercise.form_cues or (exercise.exercise_library and exercise.exercise_library.video_url) %}
@@ -183,7 +187,7 @@
             </thead>
             <tbody>
                 {% set resume_sets = resume_data.get(exercise.exercise_name, {}) if resume_data else {} %}
-                {% set num_rows = resume_sets|length if resume_data else exercise.sets_prescribed %}
+                {% set num_rows = resume_sets|length if resume_data else today[exercise.exercise_name].sets %}
                 {% for set_num in range(1, num_rows + 1) %}
                 {% set rv = resume_sets.get(set_num, {}) if resume_data else {} %}
                 <tr>
@@ -262,8 +266,7 @@
         </div>
         <input type="checkbox" name="superset_exercise" value="{{ exercise.exercise_name }}" class="superset-checkbox" {{ 'checked' if is_superset else '' }} style="display:none">
         <div class="exercise-meta">
-            {{ exercise.sets_prescribed }} sets x {{ exercise.reps_prescribed }} reps
-            {% if exercise.rest_seconds %} | Rest: {{ exercise.rest_seconds }}s{% endif %}
+            <span class="target-summary">{{ today[exercise.exercise_name].summary }}</span>
             {% if exercise.notes %} | {{ exercise.notes }}{% endif %}
         </div>
         {% if exercise.form_cues or (exercise.exercise_library and exercise.exercise_library.video_url) %}
@@ -292,7 +295,7 @@
             </thead>
             <tbody>
                 {% set resume_sets = resume_data.get(exercise.exercise_name, {}) if resume_data else {} %}
-                {% set num_rows = resume_sets|length if resume_data else exercise.sets_prescribed %}
+                {% set num_rows = resume_sets|length if resume_data else today[exercise.exercise_name].sets %}
                 {% for set_num in range(1, num_rows + 1) %}
                 {% set rv = resume_sets.get(set_num, {}) if resume_data else {} %}
                 <tr>
@@ -393,8 +396,7 @@
         </div>
         <input type="checkbox" name="superset_exercise" value="{{ exercise.exercise_name }}" class="superset-checkbox" {{ 'checked' if is_superset else '' }} style="display:none">
         <div class="exercise-meta">
-            {{ exercise.sets_prescribed }} sets x {{ exercise.reps_prescribed }} reps
-            {% if exercise.rest_seconds %} | Rest: {{ exercise.rest_seconds }}s{% endif %}
+            <span class="target-summary">{{ today[exercise.exercise_name].summary }}</span>
             {% if exercise.notes %} | {{ exercise.notes }}{% endif %}
         </div>
         {% if exercise.form_cues or (exercise.exercise_library and exercise.exercise_library.video_url) %}
@@ -423,7 +425,7 @@
             </thead>
             <tbody>
                 {% set resume_sets = resume_data.get(exercise.exercise_name, {}) if resume_data else {} %}
-                {% set num_rows = resume_sets|length if resume_data else exercise.sets_prescribed %}
+                {% set num_rows = resume_sets|length if resume_data else today[exercise.exercise_name].sets %}
                 {% for set_num in range(1, num_rows + 1) %}
                 {% set rv = resume_sets.get(set_num, {}) if resume_data else {} %}
                 <tr>
@@ -705,12 +707,26 @@ const REST_TIMER = {{ {"recoveryPhases": recovery_phases} | tojson }};
 // check uses it too.
 const TRANSITION_REST_SECONDS = {{ transition_rest_seconds }};
 
+// What the plan prescribes per phase and exercise (page_targets() in app.py):
+// set rows (ramp sets included), clock seconds, summary line, suggested sets.
+const PHASE_TARGETS = {{ phase_targets | tojson }};
+
+function targetFor(exerciseName) {
+    const phase = document.querySelector('select[name="phase_name"]');
+    const targets = PHASE_TARGETS[phase ? phase.value : ''];
+    return (targets && targets[exerciseName]) || null;  // null: added during the workout
+}
+
 function clockRestSeconds(btn) {
     const phase = document.querySelector('select[name="phase_name"]');
     const recovery = phase && REST_TIMER.recoveryPhases.indexOf(phase.value) !== -1;
     const d = btn.dataset;
-    const pick = function(name) { return parseInt(d[name + (recovery ? 'Recovery' : '')], 10); };
     const block = btn.closest('.exercise-block');
+    const target = block && targetFor(block.dataset.exerciseName);
+    const pick = function(name) {
+        if (target) return target.clock[{ restTimer: 'rest', restRound: 'round', restFinal: 'final' }[name]];
+        return parseInt(d[name + (recovery ? 'Recovery' : '')], 10);
+    };
     if (!block) return pick('restTimer');
     const group = block.dataset.supersetGroup;
     const box = block.querySelector('.superset-checkbox');
@@ -719,8 +735,11 @@ function clockRestSeconds(btn) {
         ? Array.from(document.querySelectorAll('#workoutForm .exercise-block'))
               .filter(function(b) { return b.dataset.supersetGroup === group; })
         : [block];
+    // Ramp sets are done on their own before the rounds start.
+    if (btn.closest('tr').dataset.ramp) return pick('restRound');
     const setRows = function(b) {
-        return Array.from(b.querySelectorAll('.btn-set-rest')).map(function(c) { return c.closest('tr'); });
+        return Array.from(b.querySelectorAll('.btn-set-rest')).map(function(c) { return c.closest('tr'); })
+            .filter(function(r) { return !r.dataset.ramp; });
     };
     const index = setRows(block).indexOf(btn.closest('tr'));
     const later = members.slice(members.indexOf(block) + 1);
@@ -753,11 +772,12 @@ const PREFILL_FIELDS = ['weight', 'reps', 'weight_b', 'reps_b'];
 
 function prefillFor(row) {
     const nameInput = row.querySelector('input[name="exercise_name"]');
+    const target = nameInput && targetFor(nameInput.value);
     const sets = nameInput && PREFILL[nameInput.value];
-    if (!sets) return null;
+    if (!target && !sets) return null;
     const phase = document.querySelector('select[name="phase_name"]');
     const recovery = phase && REST_TIMER.recoveryPhases.indexOf(phase.value) !== -1;
-    const bySet = sets[recovery ? 'recovery' : 'normal'] || {};
+    const bySet = (target ? target.prefill : sets[recovery ? 'recovery' : 'normal']) || {};
     const numbers = Object.keys(bySet).map(Number);
     if (!numbers.length) return null;
     const n = parseInt(row.querySelector('input[name="set_number"]').value, 10);
@@ -780,6 +800,57 @@ function applyPrefill(row) {
 
 function applyAllPrefill(root) {
     (root || document.getElementById('workoutForm')).querySelectorAll('.exercise-block tbody tr').forEach(applyPrefill);
+}
+
+function planSetRows(block) {
+    return Array.from(block.querySelectorAll('tbody tr')).filter(function(row) {
+        return row.querySelector('input[name="set_number"]');
+    });
+}
+
+function setRowIsBlank(row) {
+    return Array.from(row.querySelectorAll('input[type="number"], input[type="text"], input[name="rest_at"]'))
+        .every(function(input) { return input.value === ''; });
+}
+
+// Mark the ramp sets the plan asks for ("R1", "R2") and number the working sets
+// from 1. The saved set_number still counts every row.
+function labelSets(block) {
+    const target = targetFor(block.dataset.exerciseName);
+    const ramp = target ? target.ramp : 0;
+    planSetRows(block).forEach(function(row, i) {
+        const label = row.querySelector('.set-num-display');
+        if (i < ramp) {
+            row.dataset.ramp = '1';
+            label.textContent = 'R' + (i + 1);
+            label.title = 'Ramp set: a lighter set before the working sets';
+        } else {
+            delete row.dataset.ramp;
+            label.textContent = i + 1 - ramp;
+            label.removeAttribute('title');
+        }
+    });
+}
+
+// Show the selected phase's targets. matchRows also makes the number of set rows
+// the phase's; a row with anything entered in it is never removed.
+function applyPhaseTargets(matchRows) {
+    document.querySelectorAll('#workoutForm .exercise-block').forEach(function(block) {
+        const target = targetFor(block.dataset.exerciseName);
+        if (!target || block.dataset.added === 'true') return;
+        const summary = block.querySelector('.target-summary');
+        if (summary) summary.textContent = target.summary;
+        if (matchRows) {
+            let rows = planSetRows(block);
+            while (rows.length > target.sets && setRowIsBlank(rows[rows.length - 1])) {
+                removeSet(block.querySelector('.btn-set-remove'));
+                rows = planSetRows(block);
+            }
+            for (let n = rows.length; n < target.sets; n++) addSet(block.querySelector('.btn-set-add'));
+        }
+        labelSets(block);
+    });
+    applyAllPrefill();
 }
 
 // Copy the row's suggestions into its empty boxes (hidden Superset B columns
@@ -813,7 +884,7 @@ document.getElementById('workoutForm').addEventListener('change', function(e) {
 });
 (function() {
     const phase = document.querySelector('select[name="phase_name"]');
-    if (phase) phase.addEventListener('change', function() { applyAllPrefill(); });
+    if (phase) phase.addEventListener('change', function() { applyPhaseTargets(true); });
 })();
 
 function stopRest() {
@@ -1051,7 +1122,10 @@ function addSet(btn) {
 
     // Insert after all history rows that belong to the last set
     let anchor = lastRowOfSet(lastDataRow);
+    delete newRow.dataset.ramp;
+    delete newRow.dataset.coachLogged;
     anchor.after(newRow);
+    labelSets(block);
     applyPrefill(newRow);
     anchor = newRow;
 
@@ -1226,7 +1300,7 @@ document.getElementById('addExercisePanel').addEventListener('keydown', function
 
 // Added exercises brought back by a resume get their "last time" rows too.
 document.querySelectorAll('#addedExercises .exercise-block').forEach(attachHistoryRows);
-applyAllPrefill();
+applyPhaseTargets(false);
 
 function playBeep() {
     try {
