@@ -2122,7 +2122,7 @@ class TestCheckinRoute:
         mock_client = _mock_chat_client("Done with bench, nice.", "New best!")
         with patch("ai.get_client", return_value=mock_client):
             first = _checkin(client, upper_body, _set_event(135, 10, flags=["exercise_done"]))
-            second = _checkin(client, upper_body, _set_event(135, 10, set_number=2, flags=["halfway"]))
+            second = _checkin(client, upper_body, _set_event(135, 10, set_number=2, flags=["exercise_done"]))
             pr = _checkin(client, upper_body, _set_event(150, 6, set_number=3))
         assert "message" in first.get_json()
         assert second.get_json()["skipped"] == "too_soon"
@@ -3294,7 +3294,7 @@ class TestTrainerChatHistoryRoute:
         with patch("ai.get_client", return_value=mock_client):
             r = client.post("/api/workout/checkin", json={
                 "chat_key": CHAT_KEY, "planned_workout_id": upper_body, "time_zone": "America/Chicago",
-                "snapshot": _SNAPSHOT, "event": _set_event(135, 10, flags=("first_set",)),
+                "snapshot": _SNAPSHOT, "event": _set_event(135, 10, flags=()),
             })
         assert r.get_json().get("message") == "Nice work."
         assert _ai_call_kwargs(mock_client)["tools"] == coach_tools.TOOL_DEFINITIONS
@@ -5675,7 +5675,7 @@ class TestCoachEmailRoutes:
         with patch("ai.get_client", return_value=mock_client):
             r = client.post("/api/workout/checkin", json={
                 "chat_key": CHAT_KEY, "planned_workout_id": upper_body, "time_zone": "America/Chicago",
-                "snapshot": _SNAPSHOT, "event": _set_event(135, 10, flags=("first_set",)),
+                "snapshot": _SNAPSHOT, "event": _set_event(135, 10, flags=()),
             })
         assert r.get_json().get("message") == "Nice set."
         (result,) = _tool_results(_ai_call_kwargs(mock_client))

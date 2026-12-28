@@ -834,15 +834,17 @@ def _chat_api_messages(rows):
 # Trainer check-ins: the trainer speaking up unprompted during a workout
 # ---------------------------------------------------------------------------
 
-# Moments the workout page can report, most important first. "pr" and
-# "beat_last_time" come from classify_set(); "set" is any other logged set.
+# Moments worth speaking up at, most important first. "pr" and "beat_last_time"
+# come from classify_set(); "form" is the first set of an exercise and "set" any
+# other logged set. Check-ins are for form tips, so there are no moments for
+# what the screen already shows, such as being halfway (Tim, 2026-12-28).
 CHECKIN_PRIORITY = [
     "pr", "skipped_sets", "rep_drop", "high_rpe", "beat_last_time", "long_rest",
-    "idle", "exercise_done", "last_exercise", "halfway", "first_set", "set",
+    "idle", "exercise_done", "form", "set",
 ]
 _QUIET_EVENTS = ["pr", "skipped_sets", "long_rest", "idle"]
 _NORMAL_EVENTS = _QUIET_EVENTS + [
-    "rep_drop", "high_rpe", "beat_last_time", "exercise_done", "last_exercise", "halfway", "first_set"]
+    "rep_drop", "high_rpe", "beat_last_time", "exercise_done", "form"]
 
 # How often the trainer may speak up. gap_minutes is the minimum time between
 # check-ins (personal records ignore it); a rest counts as long once it passes
@@ -862,8 +864,7 @@ DEFAULT_CHATTINESS = "normal"
 from ai import COACH_STYLES as _COACH_STYLES, DEFAULT_COACH_STYLE as COACH_STYLES_DEFAULT  # noqa: E402
 COACH_STYLE_OPTIONS = [(key, style["label"]) for key, style in _COACH_STYLES.items()]
 DEFAULT_REST_SECONDS = 90
-CHECKIN_FLAGS = {"first_set", "high_rpe", "rep_drop", "exercise_done", "skipped_sets", "halfway",
-                 "last_exercise"}
+CHECKIN_FLAGS = {"high_rpe", "rep_drop", "exercise_done", "skipped_sets"}
 
 
 def _fmt_set(weight, reps):
@@ -921,20 +922,13 @@ def _number_or_none(value):
         return None
 
 
-def _workouts_this_week(profile_id):
-    today = date.today()
-    return WorkoutSession.query.filter(
-        WorkoutSession.user_id == profile_id,
-        WorkoutSession.date >= today - timedelta(days=today.weekday()),
-        WorkoutSession.status == SESSION_STATUS_COMPLETED,
-    ).count()
-
-
-def _checkin_moment(profile, event, level, supersets=None):
+def _checkin_moment(profile, event, level, supersets=None, up_next=None):
     """Pick the most important moment in a page event that this chattiness
     level speaks up for. Returns (kind, description) or None. supersets
     (plan_supersets()) keeps moving between the exercises of a superset from
-    counting as skipping sets."""
+    counting as skipping sets. up_next (ai.up_next()) is the set they'll do next:
+    the moments that exist only for a form tip need a main exercise there, so
+    tips aren't spent on warm-ups, cool-downs or a finished workout."""
     if not isinstance(event, dict):
         return None
     allowed = set(level["events"])
@@ -952,7 +946,12 @@ def _checkin_moment(profile, event, level, supersets=None):
         if not re.fullmatch(r"ramp set|set \d{1,2}", label):
             label = f"set {set_number}"
         this_set = f"{exercise} {label}: {_fmt_set(weight, reps or 0)}"
-        candidates = {"set": f"They just logged {this_set}."}
+        candidates = {}
+        tip_ahead = bool(up_next) and up_next["section"] == "main"
+        if tip_ahead:
+            candidates["set"] = f"They just logged {this_set}."
+            if set_number == 1:
+                candidates["form"] = f"They just logged {this_set}, their first set of it today."
         result = classify_set(profile.id, exercise, set_number, weight, reps) if exercise else None
         if result and result["kind"] == "pr":
             candidates["pr"] = f"{this_set}. That's a personal record ({result['previous']})."
@@ -967,17 +966,8 @@ def _checkin_moment(profile, event, level, supersets=None):
             candidates["rep_drop"] = f"{this_set}. Reps are down 30% or more from their first set."
         if "high_rpe" in flags:
             candidates["high_rpe"] = f"{this_set}. RPE 9 or higher on two sets in a row."
-        if "exercise_done" in flags:
+        if "exercise_done" in flags and tip_ahead:
             candidates["exercise_done"] = f"They just finished every set of {exercise}."
-        if "last_exercise" in flags:
-            candidates["last_exercise"] = f"They've started {exercise}, the last exercise of the workout."
-        if "halfway" in flags:
-            candidates["halfway"] = "They're about halfway through today's sets."
-        if "first_set" in flags:
-            n = _workouts_this_week(profile.id) + 1
-            candidates["first_set"] = (f"First set of the day is in ({this_set}). This is workout {n} "
-                                       f"this week; they're on a {_checkin_week_streak(profile)}-week streak "
-                                       f"of hitting their plan's days per week.")
     elif event_type == "long_rest":
         # seconds counts from when the last set ended (its clock tap). The page
         # can't tell when the next set started, so work_allowance is the next
@@ -2024,11 +2014,6 @@ def _plan_phase_types(plan):
         return {}
     return {p["phase_name"]: p.get("phase_type") for p in phases
             if isinstance(p, dict) and p.get("phase_name")}
-
-
-def _checkin_week_streak(profile):
-    plan = get_active_plan(profile.id)
-    return get_week_streak(profile.id, (plan.days_per_week if plan else None) or 3)["current"]
 
 
 PR_WINDOW_DAYS = 30
@@ -4412,7 +4397,10 @@ def api_workout_checkin():
     if not level or "events" not in level:
         return jsonify({"skipped": "off"})
     trainer_context = build_trainer_context(profile, planned_workout, _requested_phase(data))
-    moment = _checkin_moment(profile, data.get("event"), level, trainer_context["supersets"])
+    event = data.get("event")
+    current = str(event.get("exercise") or "").strip()[:100] if isinstance(event, dict) else ""
+    next_set = ai.up_next(data.get("snapshot"), current, trainer_context["supersets"])
+    moment = _checkin_moment(profile, event, level, trainer_context["supersets"], next_set)
     if moment is None:
         return jsonify({"skipped": "not_notable"})
     kind, description = moment
@@ -4426,7 +4414,7 @@ def api_workout_checkin():
         return jsonify({"skipped": "budget", "usage": usage})
 
     turn = ai.format_checkin_turn(
-        description, ai.format_live_snapshot(data.get("snapshot"), trainer_context["supersets"]))
+        description, ai.format_live_snapshot(data.get("snapshot"), trainer_context["supersets"]), next_set)
     history = _chat_messages(profile.id, chat_key)[-CHAT_HISTORY_MAX_MESSAGES:]
     api_messages = _chat_api_messages(history) + [{"role": "user", "content": turn}]
     try:

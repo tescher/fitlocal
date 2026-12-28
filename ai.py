@@ -354,8 +354,8 @@ COACH_STYLES = {
     },
     "calm": {
         "label": "Calm & technical",
-        "instruction": ("Your coaching style is calm, steady and technical. Focus on form, pacing and the "
-                        "numbers, and keep the emotional tone low-key."),
+        "instruction": ("Your coaching style is calm, steady and technical. Explain technique precisely, "
+                        "and keep the emotional tone low-key."),
     },
 }
 DEFAULT_COACH_STYLE = "encouraging"
@@ -447,6 +447,56 @@ def workout_timing(sets, elapsed=None):
     return sections, rests
 
 
+def _set_done(s):
+    return _format_logged_set(s) != "not logged yet"
+
+
+def _superset_next(members, by_name):
+    """The next set of a superset in progress as (exercise name, round), or None
+    when nothing or everything in it is logged. by_name holds working sets only."""
+    logged = {n: sum(1 for s in by_name[n] if _set_done(s)) for n in members}
+    if not any(logged.values()):
+        return None
+    rounds = max(len(by_name[n]) for n in members)
+    return next(((n, r) for r in range(1, rounds + 1) for n in members
+                 if r <= len(by_name[n]) and logged[n] < r), None)
+
+
+def up_next(snapshot, current, supersets=None):
+    """The set they'll do next after logging one of `current`, so a check-in's
+    form tip is about a set still to come: {"name", "set": "set 2", "section"},
+    or None when everything is logged. Follows a plan superset's order, then the
+    exercise's own remaining sets, then the exercises after it, then any left
+    earlier on the page. The snapshot is untrusted, as in format_live_snapshot()."""
+    exercises = snapshot.get("exercises") if isinstance(snapshot, dict) else None
+    rows = []
+    for ex in (exercises if isinstance(exercises, list) else [])[:_SNAPSHOT_MAX_EXERCISES]:
+        if isinstance(ex, dict) and isinstance(ex.get("sets"), list):
+            rows.append((str(ex.get("name") or "").strip()[:100], ex.get("section"),
+                         [s for s in ex["sets"][:_SNAPSHOT_MAX_SETS] if isinstance(s, dict)]))
+
+    def _next_set(name, section, sets):
+        ramps = sum(1 for s in sets if s.get("ramp") is True)
+        for i, s in enumerate(sets, start=1):
+            if not _set_done(s):
+                label = f"ramp set {i}" if s.get("ramp") is True else f"set {i - ramps}"
+                return {"name": name, "set": label,
+                        "section": section if section in SECTIONS else "main"}
+        return None
+
+    working = {name: [s for s in sets if s.get("ramp") is not True] for name, _, sets in rows}
+    for group in supersets or []:
+        members = [n for n in group.get("exercises", []) if n in working]
+        if current in members and len(members) > 1:
+            following = _superset_next(members, working)
+            if following:
+                rows = [r for r in rows if r[0] == following[0]] + rows
+                current = following[0]
+            break
+    at = next((i for i, r in enumerate(rows) if r[0] == current), 0)
+    return next((n for n in (_next_set(*r) for r in rows[at:] + rows[:at]) if n), None)
+
+
 def _superset_next_lines(exercises, supersets):
     """"Superset in progress" lines for the status block: which set of a plan
     superset comes next (A1, B1, A2, B2, ...), so the trainer doesn't send them
@@ -459,13 +509,7 @@ def _superset_next_lines(exercises, supersets):
         members = [n for n in group.get("exercises", []) if n in by_name]
         if len(members) < 2:
             continue
-        logged = {n: sum(1 for s in by_name[n] if _format_logged_set(s) != "not logged yet")
-                  for n in members}
-        if not any(logged.values()):
-            continue
-        rounds = max(len(by_name[n]) for n in members)
-        nxt = next(((n, r) for r in range(1, rounds + 1) for n in members
-                    if r <= len(by_name[n]) and logged[n] < r), None)
+        nxt = _superset_next(members, by_name)
         if nxt is None:
             continue
         order = ", then ".join(members)
@@ -613,12 +657,23 @@ def _trainer_system_prompt(profile, workout_context):
 
 How to reply:
 - Keep it short: one to three sentences, since they are reading between sets. Use a short list only when they ask for steps.
-- Be specific. Use the numbers they have logged today and their recent sessions, not generic advice.
+- When they ask something, answer that first, and add a form tip only if it helps with what they asked.
+- Give advice for this exact exercise and today's situation, not generic advice.
 - The exercise notes are part of the plan: follow what they say (supersets, order, tempo, pauses) when you tell them what to do next.
 - Judge effort against the target RPE for this phase: a set at or above it means hold the reps or weight, not add more.
 - Be encouraging and practical, like a good in-person trainer. When something needs adjusting (weight, reps, rest, form, or swapping an exercise), give one clear next step.
+- When you talk about form, never contradict the exercise notes or form cues: a limit there (such as a shortened range of motion) is there for a reason.
 - If they describe pain beyond normal muscle effort (sharp or joint pain, chest pain, dizziness, numbness), tell them to stop that exercise rather than push through, and to get it checked if it persists.
 - Plain text only: no markdown headings, tables, or emojis.
+
+Form coaching is your main job. They can read a screen; what they can't do is coach their own technique. A good form tip:
+- Is one thing to do, not a list, and is specific to this exercise as written, including its equipment, grip, stance, tempo and pauses.
+- Says what to do with the body and how to tell it's right: the setup, bracing or breathing, the path of the movement, where the effort should be felt, or the usual mistake on this exercise and its fix. For example, "Before you row, let your shoulder blade slide forward, then start the pull by driving your elbow toward your hip. You should feel it below your armpit, not in your biceps."
+- Goes beyond the form cues listed below. Those are already on their screen too, so explain how to carry one out or add what it leaves out, rather than reading it back.
+- Is new. Cover a different part of the lift from the tips you've already given this workout.
+You can't see them. Never say or imply that you watched a set ("your elbows flared"). You can use what they logged as a hint, such as reps falling off, a high RPE or a set note, and say what usually breaks down then and how to hold it together.
+
+What's already on their screen: each set's weight, reps and RPE, the suggested weight and reps, how many sets are left, which exercise is next, the rest countdown, the workout clock, the exercise notes, and last time's sets. Don't tell them any of it unprompted: no "great job on 10 reps at 135", no "next up is rows", no "two sets left", no "rest 90 seconds". Give a number only when they ask about it, or when you're recommending a change from what the screen shows.
 
 Athlete: Age {profile.current_age}, Sex {profile.sex}, Fitness level {profile.fitness_level}. Goals: {profile.goals}
 
@@ -657,13 +712,16 @@ def chat_with_trainer(profile, workout_context, messages, on_usage=None, history
                  history=history).strip()
 
 
-def format_checkin_turn(moment, status_text):
+def format_checkin_turn(moment, status_text, next_set=None):
     """The user turn for a check-in: the moment the workout page noticed, the
-    instructions for speaking up, then the live workout status."""
+    set they'll do next (up_next()), the instructions for speaking up, then the
+    live workout status."""
+    next_text = f"\nUp next: {next_set['name']}, {next_set['set']}." if next_set else ""
     return f"""[Check-in: they haven't messaged you. You're deciding whether to speak up unprompted.]
-Moment: {moment}
+Moment: {moment}{next_text}
 
-If it's worth saying, reply with one or two short sentences they will hear between sets. Be motivating and specific: mention a number, an exercise, or their goal, not generic hype on its own. When something needs fixing, pair the encouragement with one clear next step. Don't repeat the wording or opening of anything you've already said this workout. If nothing useful is worth saying right now, reply with exactly {CHECKIN_PASS}.
+If it's worth saying, reply with one or two short sentences they will hear between sets. Make it a form tip they can use on the set that's up next. If the moment shows a problem (reps dropping, very high effort), make it the form fix that usually helps with that. If it's a personal record or they beat last time, a few words of praise, then the tip. If they skipped sets, ask about it instead, since they may have missed them. If they've been resting a long time, get them moving with a cue for the next set.
+The moment and "up next" are for you; they're already on their screen, so don't announce them or read back weights, reps, sets left or times. Name the exercise only when the tip wouldn't be clear without it. Don't repeat a tip, or the wording or opening of anything you've already said this workout. If nothing new and useful is worth saying right now, reply with exactly {CHECKIN_PASS}.
 
 {status_text}"""
 
