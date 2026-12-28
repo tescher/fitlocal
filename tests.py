@@ -2100,7 +2100,7 @@ class TestCheckinRoute:
     def test_ordinary_set_is_skipped_without_calling_claude(self, client, profile, upper_body):
         mock_client = _mock_chat_client("x")
         with patch("ai.get_client", return_value=mock_client):
-            r = _checkin(client, upper_body, _set_event(135, 10))
+            r = _checkin(client, upper_body, _set_event(135, 10, set_number=2))
         assert r.get_json()["skipped"] == "not_notable"
         assert not mock_client.beta.messages.stream.called
 
@@ -2167,13 +2167,6 @@ class TestCheckinRoute:
         with application.app_context():
             assert TrainerChatMessage.query.count() == 0
             assert AIUsage.query.count() == 1
-
-    def test_first_set_mentions_workouts_this_week(self, client, application, profile, upper_body):
-        _log_sets(application, profile, upper_body, [("Squats", 1, 185, 8)], delta_days=0)
-        with patch("ai.get_client", return_value=_mock_chat_client("Second session this week!")):
-            _checkin(client, upper_body, _set_event(135, 10, flags=["first_set"]))
-        with application.app_context():
-            assert "workout 2 this week" in TrainerChatMessage.query.one().context
 
     def test_chat_replays_checkins_as_user_then_assistant(self, client, application, profile, upper_body):
         _log_sets(application, profile, upper_body, [("Bench Press", 1, 135, 10)], delta_days=3)
@@ -4137,13 +4130,6 @@ class TestWeekStreak:
         assert self._streak(application, profile, target=2)["current"] == 1
         assert self._streak(application, profile, target=3)["current"] == 0
 
-    def test_checkin_mentions_the_week_streak(self, client, application, profile, upper_body):
-        _full_week(application, profile, 1)
-        with patch("ai.get_client", return_value=_mock_chat_client("Let's go")):
-            _checkin(client, upper_body, _set_event(135, 10, flags=["first_set"]))
-        with application.app_context():
-            assert "1-week streak" in TrainerChatMessage.query.one().context
-
 
 class TestWorkoutLength:
     def _stats(self, application, profile_id):
@@ -5933,6 +5919,102 @@ class TestCoachSupersets:
             assert "sameSuperset" in f.read()
 
 
+class TestCoachFormTips:
+    """Tim, 2026-12-28: "The coach needs to spend more time giving form tips and
+    less time repeating what is already on the screen (number of reps, next
+    exercise, etc.)." """
+
+    @staticmethod
+    def _ex(name, done, section="main", ramps=0):
+        return {"name": name, "section": section, "sets": [
+            {"weight": "", "reps": "10" if d else "", "rpe": "", "notes": "", "ramp": i < ramps}
+            for i, d in enumerate(done)]}
+
+    def _moment(self, application, profile, event, up_next, level="normal"):
+        with application.app_context():
+            return flask_app._checkin_moment(UserProfile.query.get(profile), event,
+                                             flask_app.CHECKIN_LEVELS[level], up_next=up_next)
+
+    def test_up_next_is_the_current_exercises_next_set(self):
+        import ai
+        snap = {"exercises": [self._ex("Bench Press", [True, False]), self._ex("Row", [False])]}
+        assert ai.up_next(snap, "Bench Press") == {"name": "Bench Press", "set": "set 2", "section": "main"}
+
+    def test_up_next_moves_to_the_following_exercise_then_to_skipped_ones(self):
+        import ai
+        snap = {"exercises": [self._ex("Squat", [False]), self._ex("Bench Press", [True, True]),
+                              self._ex("Row", [False, False], ramps=1)]}
+        assert ai.up_next(snap, "Bench Press") == {"name": "Row", "set": "ramp set 1", "section": "main"}
+        snap["exercises"][2] = self._ex("Row", [True])
+        assert ai.up_next(snap, "Row")["name"] == "Squat"
+
+    def test_up_next_follows_a_superset(self):
+        import ai
+        supersets = [{"exercises": ["Curl", "Pushdown"], "sets": 2, "rest": 60}]
+        snap = {"exercises": [self._ex("Curl", [True, False]), self._ex("Pushdown", [False, False])]}
+        assert ai.up_next(snap, "Curl", supersets)["name"] == "Pushdown"
+        snap["exercises"][1] = self._ex("Pushdown", [True, False])
+        assert ai.up_next(snap, "Pushdown", supersets) == {"name": "Curl", "set": "set 2", "section": "main"}
+
+    def test_up_next_survives_junk_and_a_finished_workout(self):
+        import ai
+        assert ai.up_next(None, "x") is None
+        assert ai.up_next({"exercises": ["x", {"name": "Row", "sets": "no"}]}, "Row") is None
+        assert ai.up_next({"exercises": [self._ex("Row", [True])]}, "Row") is None
+
+    def test_first_set_of_an_exercise_is_a_moment_for_a_form_tip(self, application, profile):
+        nxt = {"name": "Bench Press", "set": "set 2", "section": "main"}
+        kind, text = self._moment(application, profile, _set_event(135, 10), nxt)
+        assert kind == "form"
+        assert self._moment(application, profile, _set_event(135, 10, set_number=2), nxt) is None
+        assert self._moment(application, profile, _set_event(135, 10), nxt, "quiet") is None
+
+    def test_no_form_moment_ahead_of_warmups_or_the_end(self, application, profile):
+        event = _set_event(None, 10, flags=["exercise_done"])
+        for nxt in (None, {"name": "Arm Circles", "set": "set 1", "section": "warmup"}):
+            for level in ("normal", "chatty"):
+                assert self._moment(application, profile, event, nxt, level) is None
+
+    def test_progress_markers_are_no_longer_moments(self):
+        gone = {"halfway", "last_exercise", "first_set"}
+        for level in flask_app.CHECKIN_LEVELS.values():
+            assert not gone & set(level.get("events", []))
+        with open("templates/_trainer_chat.html", encoding="utf-8") as f:
+            page = f.read()
+        assert not any(f"'{flag}'" in page for flag in gone)
+
+    def test_checkin_turn_asks_for_a_form_tip_for_what_is_next(self):
+        import ai
+        turn = ai.format_checkin_turn("They just finished every set of Squat.", "[Live workout status]",
+                                      {"name": "Row", "set": "set 1", "section": "main"})
+        assert "Up next: Row, set 1" in turn
+        assert "form tip" in turn
+        assert "mention a number" not in turn
+        assert "Up next" not in ai.format_checkin_turn("x", "[Live workout status]")
+
+    def test_checkin_route_passes_what_is_next(self, client, application, profile, upper_body):
+        with patch("ai.get_client", return_value=_mock_chat_client("Pull the bar apart.")):
+            assert _checkin(client, upper_body, _set_event(135, 10)).get_json()["moment"] == "form"
+        with application.app_context():
+            assert "Up next: Bench Press, set 2" in TrainerChatMessage.query.one().context
+
+    def test_system_prompt_puts_form_first_and_bars_reading_the_screen(self, application, profile):
+        import ai
+        with application.app_context():
+            for style in ai.COACH_STYLES:
+                p = UserProfile.query.get(profile)
+                p.trainer_style = style
+                text = ai._trainer_system_prompt(p, {"exercises": []})
+                assert "Form coaching is your main job" in text
+                assert "already on their screen" in text
+                assert "can't see them" in text
+                assert "Use the numbers they have logged today" not in text
+
+    def test_panel_offers_a_form_tip_button(self, client, profile, upper_body):
+        html = client.get(f"/workout/today?workout_id={upper_body}").get_data(as_text=True)
+        assert "Form tip for my next set" in html
+
+
 class TestTargetRpeByPhase:
     """Tim, 2026-12-18: "The system needs to look at what phase I'm in and the
     exercise instructions. The target RPE will be dependent on phase." The
@@ -6402,5 +6484,6 @@ class TestCoachFollowsTheTargets:
             _, text = flask_app._checkin_moment(
                 UserProfile.query.get(profile),
                 {"type": "set_logged", "exercise": "Press", "set": 3, "set_label": "set 1",
-                 "weight": "30", "reps": "10", "flags": []}, level)
+                 "weight": "30", "reps": "10", "flags": []}, level,
+                up_next={"name": "Press", "set": "set 2", "section": "main"})
         assert "Press set 1:" in text
