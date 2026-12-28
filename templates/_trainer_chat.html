@@ -45,7 +45,7 @@
     </div>
 
     <div class="coach-quick">
-        {% for text in ["This feels too heavy", "This feels too easy", "Something hurts", "Can I swap this exercise?", "How am I doing?"] %}
+        {% for text in ["Form tip for my next set", "This feels too heavy", "This feels too easy", "Something hurts", "Can I swap this exercise?", "How am I doing?"] %}
         <button type="button" class="coach-chip" data-text="{{ text }}" onclick="sendCoachMessage(this.dataset.text)">{{ text }}</button>
         {% endfor %}
     </div>
@@ -491,8 +491,6 @@ const COACH_CHECKIN = {
     lastRow: null,         // its set row, whose clock gives the expected rest
     longRestSent: false,   // one long-rest nudge per rest
     idleSent: false,
-    halfwaySent: false,
-    lastExerciseSent: false,
     skippedSent: new Set(),
     inFlight: false,
     analyzeDelayMs: 5000,  // wait for RPE/notes after reps are entered
@@ -532,8 +530,6 @@ function coachSetFlags(row, block) {
     const flags = [];
     const extra = {};
 
-    const allRows = coachAllRows();
-    if (!allRows.some(function(r) { return r !== row && r.dataset.coachLogged === '1'; })) flags.push('first_set');
     if (rows.every(coachRowDone)) flags.push('exercise_done');
     if (index > 0) {
         const prevRpe = parseFloat(coachRowValue(rows[index - 1], 'rpe'));
@@ -551,17 +547,6 @@ function coachSetFlags(row, block) {
         flags.push('skipped_sets');
         extra.skipped_exercise = prev.dataset.exerciseName;
         COACH_CHECKIN.skippedSent.add(prev.dataset.exerciseName);
-    }
-    const done = allRows.filter(coachRowDone).length;
-    if (!COACH_CHECKIN.halfwaySent && allRows.length >= 4 && done >= allRows.length / 2) {
-        flags.push('halfway');
-        COACH_CHECKIN.halfwaySent = true;
-    }
-    const mainBlocks = document.querySelectorAll('#workoutForm .exercise-block:not(.cooldown-block)');
-    if (!COACH_CHECKIN.lastExerciseSent && mainBlocks.length > 1
-            && block === mainBlocks[mainBlocks.length - 1] && index === rows.findIndex(coachRowDone)) {
-        flags.push('last_exercise');
-        COACH_CHECKIN.lastExerciseSent = true;
     }
     return { flags: flags, extra: extra };
 }
